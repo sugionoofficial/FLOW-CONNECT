@@ -177,9 +177,9 @@ test('tampilan aplikasi: semua halaman tanpa error', { skip: !CHROME && 'Chrome 
     await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
     await page.send('Page.navigate', { url: base });
     await sleep(900);
-    for (const p of ['home', 'accounts', 'studio', 'assistant', 'gallery', 'auto', 'downloads', 'settings']) {
+    for (const p of ['home', 'accounts', 'studio', 'assistant', 'auto', 'downloads', 'settings']) {
       await ev(`document.querySelector('[data-page="${p}"]').click()`);
-      await sleep(p === 'gallery' ? 700 : 250);
+      await sleep(250);
       const h1 = await ev('document.querySelector("#page h1") && document.querySelector("#page h1").textContent');
       assert.ok(h1, `halaman ${p} punya judul ` + errors.join(" | "));
       if (SHOTS) {
@@ -189,47 +189,9 @@ test('tampilan aplikasi: semua halaman tanpa error', { skip: !CHROME && 'Chrome 
       }
     }
   }
-  // galeri memuat item & thumbnail lewat jembatan
-  await ev(`document.querySelector('[data-page="gallery"]').click()`);
-  await sleep(700);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile").length'), 6);
-  assert.ok(await ev('document.querySelectorAll(".tile img").length') >= 5);
-  // galeri per tanggal: Hari ini, Kemarin, lalu tanggal lengkap
-  const heads = await ev('[...document.querySelectorAll("#page .day-head h3")].map((h) => h.textContent)');
-  assert.strictEqual(heads[0], 'Hari ini');
-  assert.strictEqual(heads[1], 'Kemarin');
-  assert.ok(heads.length >= 3 && heads.slice(2).every((h) => /\d{4}$/.test(h)), 'tanggal lengkap: ' + heads.join(' | '));
-  assert.strictEqual(await ev('document.querySelectorAll("#page .day")[0].querySelectorAll(".tile").length'), 2);
-  await ev(`document.querySelector('[data-act=gallerySelectDay]').click()`);
-  await sleep(100);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile.sel").length'), 2, 'pilih semua hasil hari ini');
-  await ev(`document.querySelector('[data-act=gallerySelectDay]').click()`);
-  await sleep(100);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile.sel").length'), 0);
-  // kategori galeri: Semua · Gambar · Video · Audio
-  assert.deepStrictEqual(await ev('[...document.querySelectorAll("#page .cat-tab")].map((b) => b.textContent)'), ['Semua6', 'Gambar5', 'Video1', 'Audio0']);
-  await ev(`document.querySelector('[data-act=galleryCat][data-cat=video]').click()`);
-  await sleep(100);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile").length'), 1, 'hanya video');
-  assert.ok(await ev('document.querySelector(".tile .badge").textContent === "Video"'));
-  await ev(`document.querySelector('[data-act=gallerySelectAll]').click()`);
-  await sleep(100);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile.sel").length'), 1, 'pilih semua hanya kategori aktif');
-  assert.ok(await ev('document.querySelector("[data-act=galleryDownloadSel]").textContent.includes("(1)")'));
-  await ev(`document.querySelector('[data-act=gallerySelectAll]').click()`);
-  await ev(`document.querySelector('[data-act=galleryCat][data-cat=image]').click()`);
-  await sleep(100);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile").length'), 5, 'hanya gambar');
-  await ev(`document.querySelector('[data-act=galleryCat][data-cat=audio]').click()`);
-  await sleep(100);
-  assert.strictEqual(await ev('document.querySelectorAll(".tile").length'), 0);
-  assert.ok(await ev('document.querySelector("#page .card.empty").textContent.includes("Belum ada audio")'));
-  if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'galeri-audio.png'), Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-  await ev(`document.querySelector('[data-act=galleryCat][data-cat=video]').click()`);
-  await sleep(300);
-  if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'galeri-video.png'), Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-  await ev(`document.querySelector('[data-act=galleryCat][data-cat=all]').click()`);
-  await sleep(100);
+  // menu Galeri dihapus (mengikuti 1 project/akun) — semua hasil ada di Unduhan
+  assert.strictEqual(await ev('document.querySelector(\'[data-page="gallery"]\')'), null, 'tidak ada menu Galeri');
+  assert.deepStrictEqual(await ev('[...document.querySelectorAll("#nav-items [data-page]")].map((b) => b.dataset.page)'), ['home', 'accounts', 'studio', 'assistant', 'auto', 'downloads']);
   // unduhan per tanggal dengan thumbnail (gambar & video), file hilang ditandai
   await ev(`document.querySelector('[data-page="downloads"]').click()`);
   await sleep(500);
@@ -238,6 +200,10 @@ test('tampilan aplikasi: semua halaman tanpa error', { skip: !CHROME && 'Chrome 
   assert.deepStrictEqual((await ev('[...document.querySelectorAll("#page .day-head h3")].map((h) => h.textContent)')).slice(0, 2), ['Hari ini', 'Kemarin']);
   assert.strictEqual(await ev('document.querySelectorAll("#page .day").length'), 3);
   assert.strictEqual(await ev('document.querySelectorAll(".dl-tile img.pic").length'), 5, 'thumbnail untuk 5 file yang ada');
+  assert.ok(await ev('[...document.querySelectorAll(".dl-tile img.pic")].every((i) => i.loading === "lazy" && i.decoding === "async")'), 'thumbnail lazy & async');
+  const tw = await ev('Math.round(document.querySelector(".dl-tile").getBoundingClientRect().width)');
+  assert.ok(tw >= 120 && tw <= 200, 'kotak unduhan kecil seukuran foto: ' + tw + 'px');
+  assert.strictEqual(await ev('document.querySelector(".dl-tile .cap .t").textContent'), 'Kucing neon.png', 'nama tanpa id acak');
   assert.ok(await ev('document.querySelector(".dl-tile.missing .badge.warn").textContent.includes("tidak ditemukan")'));
   assert.ok(await ev('!!document.querySelector(".dl-tile .badge") && [...document.querySelectorAll(".dl-tile .badge")].some((b) => b.textContent.includes("Video"))'));
   await ev(`document.querySelector('.dl-tile button.media').click()`);
@@ -287,7 +253,7 @@ test('tampilan aplikasi: semua halaman tanpa error', { skip: !CHROME && 'Chrome 
   await sleep(100);
   assert.strictEqual(await ev('document.querySelectorAll(".msg").length'), 0, 'percakapan baru');
   if (SHOTS) {
-    for (const [pg, name] of [['downloads', 'unduhan-tanggal'], ['gallery', 'galeri-tanggal']]) {
+    for (const [pg, name] of [['downloads', 'unduhan-tanggal']]) {
       await ev(`document.querySelector('[data-page="${pg}"]').click()`);
       await sleep(600);
       const { data } = await page.send('Page.captureScreenshot', { format: 'png' });

@@ -1439,6 +1439,39 @@ export async function stripMediaMetadata(input, { fileName = '', mimeType = '', 
   };
 }
 
+// Ringkasan scan (dipotong) — dikirim ke model AI bersama frame visual, sama seperti BLEA.
+export function compactScanSummary(scan) {
+  if (!scan || typeof scan !== 'object') return {};
+  return {
+    format: scan.format || '',
+    formatLabel: scan.formatLabel || '',
+    mediaKind: scan.mediaKind || '',
+    mimeType: scan.mimeType || '',
+    aiDetected: Boolean(scan.aiDetected),
+    detectedTools: Array.isArray(scan.detectedTools) ? scan.detectedTools.slice(0, 16) : [],
+    aiSignals: Array.isArray(scan.aiSignals) ? scan.aiSignals.slice(0, 16) : [],
+    totalEntries: Number(scan.totalEntries || 0),
+    aiEntriesCount: Number(scan.aiEntriesCount || 0),
+    ...(scan.aiEngine ? { aiEngine: scan.aiEngine } : {}),
+    ...(scan.confidence ? { confidence: String(scan.confidence).slice(0, 32) } : {}),
+    ...(scan.visualAssessment ? { visualAssessment: String(scan.visualAssessment).slice(0, 600) } : {}),
+    ...(scan.aiSummary ? { aiSummary: String(scan.aiSummary).slice(0, 600) } : {}),
+    ...(Number.isFinite(scan.framesAnalyzed) ? { framesAnalyzed: Number(scan.framesAnalyzed) } : {}),
+    entries: Array.isArray(scan.entries)
+      ? scan.entries.slice(0, 50).map((entry) => ({
+        group: String(entry.group || '').slice(0, 60),
+        key: String(entry.key || '').slice(0, 120),
+        value: String(entry.value || '').slice(0, 300),
+        location: String(entry.location || '').slice(0, 80),
+        isAi: Boolean(entry.isAi),
+        ...(entry.modelName ? { modelName: String(entry.modelName).slice(0, 100) } : {}),
+        ...(entry.reason ? { reason: String(entry.reason).slice(0, 240) } : {}),
+        ...(typeof entry.willRemove === 'boolean' ? { willRemove: entry.willRemove } : {}),
+      }))
+      : [],
+  };
+}
+
 export function mergeAiScanFindings(binaryScan = {}, aiParsed = {}, aiMeta = {}) {
   const baseEntries = Array.isArray(binaryScan?.entries) ? binaryScan.entries : [];
   const aiTags = Array.isArray(aiParsed?.metadata_tags_to_remove) ? aiParsed.metadata_tags_to_remove : [];

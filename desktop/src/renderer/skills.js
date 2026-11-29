@@ -45,7 +45,7 @@ export const LAB_TOOLS = [
   ['scout', 'Scout360', 'Jelajahi panorama 360°, ambil bidikan, buat video tur, atau buat 360 dari satu gambar.', 'orbit', 'AI mencari bidikan & menulis prompt video', '2102cb9f-a06e-4590-8a53-aa34bdcb0dff'],
   // Alat lokal tambahan (tanpa padanan di Google Flow — flow kosong)
   ['upscale', 'Upscale Gambar', 'Perbesar gambar 2x–4x dengan penajaman & denoise — hasil generate Flow jadi lebih tajam.', 'zoom-in', 'AI menulis prompt detail untuk Studio', ''],
-  ['metadata', 'Cek Metadata', 'Pindai EXIF/XMP/IPTC/C2PA & penanda AI, lalu hapus semuanya secara lossless.', 'shield-check', 'Cek visual AI opsional (model vision)', ''],
+  ['metadata', 'Cek Metadata', 'Scan tag buatan AI (C2PA, EXIF/XMP/IPTC, nama model) dengan detail, cap AI DETECTED, lalu bersihkan & download — lossless.', 'shield-check', 'AI memeriksa visual & daftar tag (model vision)', ''],
   ['join', 'Gabung Video', 'Sambungkan banyak klip jadi satu video: urutkan, potong, samakan resolusi, fade, audio.', 'clapperboard', 'Offline — tanpa AI', '']
 ].map(([id, name, desc, icon, ai, flow]) => ({ id, name, desc, icon, ai, flow }));
 

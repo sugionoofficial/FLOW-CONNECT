@@ -5,7 +5,7 @@
 // - Kunci API provider (mis. OpenCode Console) diambil dari Supabase Vault; tidak pernah dikirim ke klien.
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { providerError } from './provider-errors.mjs'
-import { chatCall, cloudflareAccountMissing } from './chat-call.mjs'
+import { chatCall, cloudflareAccountMissing, fallbackChain, isNonChatModel } from './chat-call.mjs'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -112,7 +112,7 @@ async function pageReader(admin: any, body: any, licenseId: string | null, userI
     .order('is_default', { ascending: false }).order('sort')
   if (mErr) return json({ error: 'CONFIG', detail: mErr.message }, 500)
   // deno-lint-ignore no-explicit-any
-  const all: any[] = (rows ?? []).filter((m: any) => m.provider?.kind === 'openai_compat')
+  const all: any[] = (rows ?? []).filter((m: any) => m.provider?.kind === 'openai_compat' && !isNonChatModel(m.model_id))
   // deno-lint-ignore no-explicit-any
   const vis = (m: any) => truthy(m?.config?.vision)
   const chosen = all.find((m) => m.id === settings?.page_reader_model_id)
@@ -233,7 +233,7 @@ Deno.serve(async (req) => {
           if (list.length < 100) break
         }
         const models = rows
-          .filter((m) => m && typeof m.name === 'string' && (!m.task?.name || m.task.name === 'Text Generation'))
+          .filter((m) => m && typeof m.name === 'string' && (!m.task?.name || m.task.name === 'Text Generation') && !isNonChatModel(m.name))
           .map((m) => {
             const pr = cfProps(m)
             return {
@@ -307,59 +307,74 @@ Deno.serve(async (req) => {
       .select('id', { count: 'exact', head: true })
       .eq('license_id', licenseId)
       .eq('category', 'chat')
+      .eq('ok', true) // percobaan gagal / model cadangan tidak memotong kuota pengguna
       .gte('created_at', since.toISOString())
     if ((count ?? 0) >= limit) return json({ error: 'DAILY_LIMIT', limit }, 429)
   }
 
-  // ── 3) model ──
-  let q = admin
+  // ── 3) model: pilihan pengguna → bawaan admin → cadangan ──
+  const { data: models, error: mErr } = await admin
     .from('ai_models')
     .select('id, model_id, label, config, is_default, provider:ai_providers!inner(id, name, kind, base_url, enabled)')
     .eq('category', 'chat')
     .eq('enabled', true)
     .eq('provider.enabled', true)
-  const wanted = typeof body.model === 'string' ? body.model : ''
-  q = /^[0-9a-f-]{36}$/.test(wanted) ? q.eq('id', wanted) : q
-  const { data: models, error: mErr } = await q.order('is_default', { ascending: false }).order('sort')
+    .order('is_default', { ascending: false })
+    .order('sort')
   if (mErr) return json({ error: 'CONFIG', detail: mErr.message }, 500)
-  // deno-lint-ignore no-explicit-any
-  const model: any = (models ?? [])[0]
-  if (!model) return json({ error: 'NO_MODEL' }, 503)
-  const provider = model.provider
-  if (provider.kind !== 'openai_compat') return json({ error: 'UNSUPPORTED_PROVIDER' }, 501)
+  const wanted = typeof body.model === 'string' && /^[0-9a-f-]{36}$/.test(body.model) ? body.model : ''
+  const chain = fallbackChain(models ?? [], wanted, body.image != null, 3)
+  if (!chain.length) {
+    // deno-lint-ignore no-explicit-any
+    return json({ error: (models ?? []).some((m: any) => m.provider?.kind !== 'openai_compat') ? 'UNSUPPORTED_PROVIDER' : 'NO_MODEL' }, 503)
+  }
 
-  const { data: secret } = await admin.rpc('ai_provider_secret', { p_provider: provider.id })
-  if (!secret) return json({ error: 'NO_API_KEY' }, 503)
-
-  // ── 4) panggil provider ──
+  // ── 4) panggil provider (maks. 3 model, total ±90 detik — aplikasi menunggu 100 detik) ──
   const system = String(body.mode === 'image' || body.mode === 'video'
     ? `${settings?.chat_system_prompt ?? ''}\n\nPengguna sedang membuat ${body.mode === 'image' ? 'GAMBAR' : 'VIDEO'}.`
     : settings?.chat_system_prompt ?? '').trim()
-  const payload = {
-    model: model.model_id,
-    messages: system ? [{ role: 'system', content: system }, ...messages] : messages,
-    max_tokens: settings?.chat_max_tokens ?? 1200,
-    stream: false,
+  const deadline = Date.now() + 90_000
+  const skip = new Set<string>()
+  let lastCode = 'PROVIDER_ERROR'
+  let lastErr: string | null = null
+  let status = 502
+  for (const model of chain) {
+    const provider = model.provider
+    if (skip.has(provider.id)) continue
+    const left = deadline - Date.now()
+    if (left < 8_000) break
+    const { data: secret } = await admin.rpc('ai_provider_secret', { p_provider: provider.id })
+    if (!secret) { skip.add(provider.id); lastCode = 'NO_API_KEY'; lastErr = 'NO_API_KEY'; status = 503; continue }
+    const payload = {
+      model: model.model_id,
+      messages: system ? [{ role: 'system', content: system }, ...messages] : messages,
+      max_tokens: settings?.chat_max_tokens ?? 1200,
+      stream: false,
+    }
+    const base = apiBase(provider.base_url)
+    const r = await chatCall({ base, secret, payload, headers: extraHeaders(base), timeoutMs: Math.min(60_000, left) })
+    const usage: { prompt_tokens?: number; completion_tokens?: number } = r.usage ?? {}
+    const cfg = model.config ?? {}
+    const inT = usage.prompt_tokens ?? null
+    const outT = usage.completion_tokens ?? null
+    const cost = inT != null && outT != null && (cfg.input_per_m != null || cfg.output_per_m != null)
+      ? (inT * Number(cfg.input_per_m ?? 0) + outT * Number(cfg.output_per_m ?? 0)) / 1e6
+      : null
+    await admin.from('ai_usage').insert({
+      license_id: licenseId, user_id: userId, provider_id: provider.id, model_id: model.model_id, category: 'chat',
+      input_tokens: inT, output_tokens: outT, cost_usd: cost, ok: r.ok, error: r.errText,
+    })
+    if (r.ok) {
+      return json({
+        reply: r.reply, model: { id: model.id, label: model.label }, usage: { input: inT, output: outT },
+        ...(wanted && model.id !== wanted ? { fallback: true } : {}),
+      })
+    }
+    lastErr = r.errText
+    lastCode = providerError(r.status, r.errText ?? '')
+    status = r.status === 429 ? 429 : r.status === 503 ? 503 : 502
+    // kunci salah / kuota atau kredit habis berlaku untuk seluruh provider → lewati model lain di provider itu
+    if (['PROVIDER_DAILY_LIMIT', 'PROVIDER_AUTH', 'PROVIDER_CREDITS', 'NO_API_KEY'].includes(lastCode)) skip.add(provider.id)
   }
-  const base = apiBase(provider.base_url)
-  const r = await chatCall({ base, secret, payload, headers: extraHeaders(base), timeoutMs: 90_000 })
-  const ok = r.ok
-  const reply = r.reply
-  const errText: string | null = r.errText
-  const usage: { prompt_tokens?: number; completion_tokens?: number } = r.usage ?? {}
-  const status = r.status === 429 ? 429 : 502
-  const errorCode = ok ? '' : providerError(r.status, errText ?? '')
-  const cfg = model.config ?? {}
-  const inT = usage.prompt_tokens ?? null
-  const outT = usage.completion_tokens ?? null
-  const cost = inT != null && outT != null && (cfg.input_per_m != null || cfg.output_per_m != null)
-    ? (inT * Number(cfg.input_per_m ?? 0) + outT * Number(cfg.output_per_m ?? 0)) / 1e6
-    : null
-  await admin.from('ai_usage').insert({
-    license_id: licenseId, user_id: userId, provider_id: provider.id, model_id: model.model_id, category: 'chat',
-    input_tokens: inT, output_tokens: outT, cost_usd: cost, ok, error: errText,
-  })
-
-  if (!ok) return json({ error: errorCode, detail: isAdmin ? errText : undefined }, status)
-  return json({ reply, model: { id: model.id, label: model.label }, usage: { input: inT, output: outT } })
+  return json({ error: lastCode, detail: isAdmin ? lastErr : undefined }, status)
 })

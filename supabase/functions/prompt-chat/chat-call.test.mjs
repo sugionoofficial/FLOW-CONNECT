@@ -1,7 +1,7 @@
 // Jalankan: node --test supabase/functions/prompt-chat/chat-call.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chatCall, cleanReply, cloudflareAccountMissing, cloudflareRunUrl, isCloudflareBase, nativeReply } from './chat-call.mjs'
+import { chatCall, cleanReply, cloudflareAccountMissing, cloudflareRunUrl, fallbackChain, isCloudflareBase, isNonChatModel, nativeReply } from './chat-call.mjs'
 import { providerError } from './provider-errors.mjs'
 
 const CF = 'https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1'
@@ -99,4 +99,42 @@ test('chatCall: jawaban kosong / hanya penalaran → AI_EMPTY_REPLY bila native 
 test('galat Cloudflare: model tidak ada', () => {
   assert.equal(providerError(400, 'HTTP 400: No such model @cf/foo/bar or task'), 'MODEL_UNAVAILABLE')
   assert.equal(providerError(400, 'HTTP 400: 4006: you have used up your daily free allocation of 10,000 neurons'), 'PROVIDER_DAILY_LIMIT')
+})
+
+test('model bukan chat (Clef/Clairic/Llama Guard/LoRA) disaring', () => {
+  for (const id of ['@cf/cloudflare/clef', '@cf/cloudflare/clef-flash', '@cf/cloudflare/clef-omni', '@cf/cloudflare/clairic', '@cf/cloudflare/clairic-flash', '@cf/meta/llama-guard-3-8b', '@cf/mistral/mistral-7b-instruct-v0.2-lora']) {
+    assert.equal(isNonChatModel(id), true, id)
+  }
+  for (const id of ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b', 'openrouter/free', 'google/gemma-4-31b-it:free']) {
+    assert.equal(isNonChatModel(id), false, id)
+  }
+})
+
+test('urutan cadangan: pilihan pengguna → bawaan → lainnya; gambar hanya ke model penglihatan', () => {
+  const P = { kind: 'openai_compat' }
+  const m = (id, model_id, extra = {}) => ({ id, model_id, provider: P, config: {}, ...extra })
+  const all = [
+    m('d', 'def/model', { is_default: true }),
+    m('s', '@cf/meta/llama-4-scout-17b-16e-instruct', { config: { vision: 1 } }),
+    m('g', '@cf/google/gemma-4-26b-a4b-it', { config: { vision: '1' } }),
+    m('c', '@cf/cloudflare/clef-flash', { config: { vision: 1 } }),
+    m('t', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+  ]
+  assert.deepEqual(fallbackChain(all, 't', false).map((x) => x.id), ['t', 'd', 's'])
+  assert.deepEqual(fallbackChain(all, 't', true).map((x) => x.id), ['t', 's', 'g'])
+  // model pilihan tidak aktif lagi / model keputusan Clef → tetap jalan dengan cadangan
+  assert.deepEqual(fallbackChain(all, 'tidak-ada', false).map((x) => x.id), ['d', 's', 'g'])
+  assert.deepEqual(fallbackChain(all, 'c', true).map((x) => x.id), ['s', 'g'])
+  assert.deepEqual(fallbackChain([], 'x', false), [])
+  assert.deepEqual(fallbackChain([m('a', 'a', { provider: { kind: 'anthropic' } })], '', false), [])
+})
+
+test('chatCall: batas waktu berlaku untuk kedua endpoint Cloudflare bersama-sama', async () => {
+  let n = 0
+  const r = await chatCall({
+    fetchFn: async () => { n++; await new Promise((ok) => setTimeout(ok, 30)); return reply(500, { errors: [{ message: 'lambat' }] }) },
+    base: CF, secret: 't', payload: { model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', messages: [] }, timeoutMs: 2_000,
+  })
+  assert.equal(r.ok, false)
+  assert.equal(n, 1) // sisa waktu < 3 dtk → endpoint native tidak dicoba
 })

@@ -128,3 +128,13 @@ test('urutan cadangan: pilihan pengguna → bawaan → lainnya; gambar hanya ke 
   assert.deepEqual(fallbackChain([], 'x', false), [])
   assert.deepEqual(fallbackChain([m('a', 'a', { provider: { kind: 'anthropic' } })], '', false), [])
 })
+
+test('chatCall: batas waktu berlaku untuk kedua endpoint Cloudflare bersama-sama', async () => {
+  let n = 0
+  const r = await chatCall({
+    fetchFn: async () => { n++; await new Promise((ok) => setTimeout(ok, 30)); return reply(500, { errors: [{ message: 'lambat' }] }) },
+    base: CF, secret: 't', payload: { model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', messages: [] }, timeoutMs: 2_000,
+  })
+  assert.equal(r.ok, false)
+  assert.equal(n, 1) // sisa waktu < 3 dtk → endpoint native tidak dicoba
+})

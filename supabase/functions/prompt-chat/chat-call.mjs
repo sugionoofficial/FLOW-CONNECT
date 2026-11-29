@@ -51,7 +51,7 @@ const errMessage = (out) => String(out?.error?.message ?? out?.message ?? out?.e
 /**
  * Kirim chat. Untuk Cloudflare: coba endpoint OpenAI-compatible dulu, lalu endpoint native /ai/run
  * bila model menolak format OpenAI (mis. gambar) atau jawabannya kosong. Galat kunci (401/403) dan
- * kuota (429) tidak diulang.
+ * kuota (429) tidak diulang. timeoutMs = batas waktu SELURUH panggilan (kedua endpoint bersama-sama).
  * @returns {Promise<{ok:boolean, reply:string, usage:object, status:number, errText:string|null, via:'openai'|'native'}>}
  */
 export async function chatCall({ fetchFn = fetch, base, secret, payload, headers = {}, timeoutMs = 90_000 }) {
@@ -59,6 +59,8 @@ export async function chatCall({ fetchFn = fetch, base, secret, payload, headers
   if (cf && cloudflareAccountMissing(base)) {
     return { ok: false, reply: '', usage: {}, status: 503, errText: 'CLOUDFLARE_ACCOUNT_MISSING', via: 'openai' }
   }
+  const until = Date.now() + timeoutMs
+  const remaining = () => until - Date.now()
   let first
   try {
     const res = await fetchFn(`${base}/chat/completions`, {
@@ -79,7 +81,7 @@ export async function chatCall({ fetchFn = fetch, base, secret, payload, headers
   }
   if (first.ok || !cf || [401, 403, 429].includes(first.status) || first.status === 0) return first
   const url = cloudflareRunUrl(base, payload.model)
-  if (!url) return first
+  if (!url || remaining() < 3_000) return first
   try {
     const body = { messages: payload.messages, max_tokens: payload.max_tokens }
     if (payload.temperature != null) body.temperature = payload.temperature
@@ -87,7 +89,7 @@ export async function chatCall({ fetchFn = fetch, base, secret, payload, headers
       method: 'POST',
       headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(Math.max(1, remaining())),
     })
     const out = await res.json().catch(() => null)
     if (res.ok && out?.success !== false && out?.result) {

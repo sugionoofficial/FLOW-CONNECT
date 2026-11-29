@@ -89,6 +89,7 @@ const ERR = {
   FRAME_SLOT_NOT_FOUND: 'Slot frame awal/akhir tidak ditemukan di Google Flow.',
   FRAME_NOT_ATTACHED: 'Gambar tidak bisa dipasang sebagai frame di Google Flow.',
   GENERATE_FAILED: 'Google Flow gagal membuat hasil.',
+  FLOW_AGENT_ON: 'Google Flow sedang di mode Flow Agent (chat agen) dan tidak bisa dimatikan otomatis. FLOW CONNECT memakai generate biasa — tugas diulang.',
   FLOW_EDIT_MODE: 'Google Flow berada di tampilan EDIT gambar (bukan generate biasa). Aplikasi kembali ke grid project dan mengulang tugas sebagai generate baru — hasil editan tidak dipakai.',
   FLOW_UNUSUAL_ACTIVITY: 'Google Flow mendeteksi "aktivitas tidak biasa" dan menolak permintaan. Tunggu beberapa menit, perpanjang jeda antrean, lalu coba lagi.',
   FLOW_CONTENT_POLICY: 'Ditolak filter keamanan Google Flow (prompt atau gambar dianggap melanggar kebijakan). Ubah prompt / gambar lalu coba lagi.',
@@ -133,7 +134,7 @@ const ERR = {
   TOO_MANY_SKILLS: 'Skill saya sudah penuh (maks. 200).',
   NO_SKILLS: 'Belum ada skill untuk diekspor.'
 };
-const DETAIL = new Set(['FRAMES_REQUIRED', 'FLOW_ERROR', 'GENERATE_FAILED', 'FLOW_REFUSED', 'UPLOAD_FAILED', 'UPLOAD_REJECTED', 'REFERENCE_NOT_ATTACHED', 'FRAME_NOT_ATTACHED', 'GENERATE_TIMEOUT', 'GENERATE_NOT_STARTED', 'INSUFFICIENT_CREDITS', 'FLOW_CONTENT_POLICY', 'CREDITS_NOT_FOUND', 'NEW_PROJECT_NOT_FOUND', 'FLOW_UNAVAILABLE', 'FLOW_EDIT_MODE']);
+const DETAIL = new Set(['FRAMES_REQUIRED', 'FLOW_ERROR', 'GENERATE_FAILED', 'FLOW_REFUSED', 'UPLOAD_FAILED', 'UPLOAD_REJECTED', 'REFERENCE_NOT_ATTACHED', 'FRAME_NOT_ATTACHED', 'GENERATE_TIMEOUT', 'GENERATE_NOT_STARTED', 'INSUFFICIENT_CREDITS', 'FLOW_CONTENT_POLICY', 'CREDITS_NOT_FOUND', 'NEW_PROJECT_NOT_FOUND', 'FLOW_UNAVAILABLE', 'FLOW_EDIT_MODE', 'FLOW_AGENT_ON', 'UPLOAD_BUTTON_NOT_FOUND']);
 const msg = (e) => {
   const k = (e && e.message) || String(e);
   if (ERR[k] && DETAIL.has(k) && e.detail) return `${ERR[k]} (${e.detail})`;
@@ -755,7 +756,7 @@ function bulkRunView(b) {
     <table class="table bulk-jobs"><thead><tr><th class="num">#</th><th>Prompt</th><th>Akun</th><th>Status</th><th>Durasi</th><th>Hasil</th></tr></thead><tbody>
       ${list.map((j) => `<tr>
         <td class="num">${j.n}</td>
-        <td class="prompt"><div class="ellipsis" title="${esc(b.prompts[j.p])}">${esc(b.prompts[j.p] || '(tanpa prompt)')}</div>${j.replaces ? `<div class="small faint">Pengganti #${j.replaces}</div>` : ''}${j.error && j.status !== 'pending' ? `<div class="small err-text">${esc(msg({ message: j.error, detail: j.detail }))}${j.attempts > 1 ? ` · ${j.attempts}× dicoba` : ''}${j.replacedBy ? ` · diganti #${j.replacedBy}` : ''}</div>` : ''}${j.status === 'pending' && j.attempts ? `<div class="small warn-text">Diulang ke-${j.attempts} dari 3 (${esc(j.error || '')})</div>` : ''}</td>
+        <td class="prompt"><div class="ellipsis" title="${esc(b.prompts[j.p])}">${esc(b.prompts[j.p] || '(tanpa prompt)')}</div>${j.replaces ? `<div class="small faint">Pengganti #${j.replaces}</div>` : ''}${j.error && j.status !== 'pending' ? `<div class="small err-text">${esc(msg({ message: j.error, detail: j.detail }))}${j.attempts > 1 ? ` · ${j.attempts}× dicoba` : ''}${j.replacedBy ? ` · diganti #${j.replacedBy}` : ''}</div>` : ''}${j.status === 'pending' && j.attempts ? `<div class="small warn-text" title="${esc(j.detail || '')}">Diulang ke-${j.attempts} dari 3 (${esc(j.error || '')}${j.detail ? ` · ${esc(j.detail.slice(0, 140))}` : ''})</div>` : ''}</td>
         <td class="ellipsis">${j.accountId ? accName(j.accountId) : '—'}</td>
         <td>${JOB_BADGE[j.status] || esc(j.status)}</td>
         <td class="small">${j.status === 'running' && j.startedAt ? runtimeEl(j.startedAt) : j.finishedAt && j.startedAt ? fmtDur(j.finishedAt - j.startedAt) : '—'}</td>

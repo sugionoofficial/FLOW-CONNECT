@@ -341,13 +341,14 @@ test('Bulk: sambungan browser terputus sesaat → tugas TIDAK dihitung gagal, ak
 
   // akun yang benar-benar tidak bisa disambung → dilewati setelah MAX_CONN_FAILS× (tidak berulang tanpa akhir)
   const store2 = mkStore(ACCS.slice(1, 2));
-  const fs2 = fakeSessions(() => 'BROWSER_CLOSED');
-  const r2 = new BulkRunner({ store: store2, getSession: fs2.get, unitMs: 1 });
+  let connects = 0;
+  const r2 = new BulkRunner({ store: store2, getSession: async () => { connects++; throw new Error('PROFILE_IN_USE'); }, unitMs: 1 });
   r2.start({ prompts: ['x', 'y'], options: { kind: 'image', count: 1 }, accounts: [{ id: 'a2' }], minDelay: 3, maxDelay: 3 });
   const res2 = await done(r2);
   const a2 = store2.data.bulk.accounts[0];
   assert.strictEqual(a2.status, 'error');
-  assert.strictEqual(fs2.calls.a2, MAX_CONN_FAILS);
+  assert.strictEqual(connects, MAX_CONN_FAILS);
+  assert.ok(store2.data.bulk.jobs.every((j) => !j.connRetries && !j.attempts), 'gagal menyambung tidak memakai jatah tugas');
   assert.strictEqual(res2.skipped, 2, 'tugas tersisa "terlewat" (bisa dilanjutkan), bukan gagal');
   assert.strictEqual(res2.failed, 0);
 });
@@ -365,4 +366,17 @@ test('Bulk: tugas yang selalu memutus sambungan tidak dikirim ulang tanpa akhir 
   assert.ok(stuck.every((j) => j.status === 'failed' || j.status === 'skipped'), 'tugas macet berakhir gagal/terlewat');
   assert.ok(sends <= (MAX_REPLACE + 1) * (MAX_ATTEMPTS + 2), `jumlah kirim terbatas (${sends})`);
   assert.strictEqual(res.items, 5);
+});
+
+test('Bulk: satu akun, tugas yang selalu macet di tengah generate tidak mematikan akun', async () => {
+  const store = mkStore(ACCS.slice(0, 1));
+  const fs = fakeSessions((id, n, job) => (job.prompt === 'macet' ? 'CDP_TIMEOUT' : null));
+  const r = new BulkRunner({ store, getSession: fs.get, unitMs: 1 });
+  r.start({ prompts: ['macet', 'a', 'b'], options: { kind: 'image', count: 1 }, accounts: [{ id: 'a1' }], minDelay: 3, maxDelay: 3 });
+  const res = await done(r);
+  const b = store.data.bulk;
+  assert.notStrictEqual(b.accounts[0].status, 'error', 'akun tetap aktif');
+  assert.strictEqual(res.items, 2, 'tugas lain tetap dikerjakan');
+  assert.ok(b.jobs.filter((j) => b.prompts[j.p] === 'macet').every((j) => j.status === 'failed'), 'tugas macet berakhir gagal (dengan pengganti terbatas)');
+  assert.strictEqual(res.skipped, 0);
 });

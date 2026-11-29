@@ -252,7 +252,7 @@ class BulkRunner extends EventEmitter {
     const s = this.store.data;
     if (s.mode !== 'auto' || !s.autoAck) throw new Error('AUTO_MODE_DISABLED');
     let n = 0;
-    for (const j of resumableJobs(b)) { j.status = 'pending'; j.error = null; j.detail = null; j.attempts = 0; j.connRetries = 0; j.retryAt = null; n++; }
+    for (const j of resumableJobs(b)) { j.status = 'pending'; j.error = null; j.detail = null; j.attempts = 0; j.connRetries = 0; j.connOn = null; j.retryAt = null; n++; }
     if (!n) throw new Error('NOTHING_TO_SEND');
     const upd = new Map((Array.isArray(accounts) ? accounts : []).map((a) => [a.id, a]));
     for (const a of b.accounts) {
@@ -321,12 +321,13 @@ class BulkRunner extends EventEmitter {
     const now = Date.now();
     const ready = this.batch.jobs.filter((j) => j.status === 'pending' && !(j.retryAt > now));
     if (!acct) return ready[0] || null;
-    const fresh = ready.find((j) => !(j.failedOn || []).includes(acct.id));
+    const tried = (j) => (j.failedOn || []).includes(acct.id) || (j.connOn || []).includes(acct.id);
+    const fresh = ready.find((j) => !tried(j));
     if (fresh) return fresh;
     // tugas yang sudah gagal di akun ini diserahkan ke akun lain yang masih aktif; diambil sendiri bila SEMUA akun aktif
     // lain juga sudah gagal mengerjakannya (dulu: tiap akun saling menunggu → Bulk menggantung tanpa akhir)
     const others = this.batch.accounts.filter((a) => a.id !== acct.id && !['exhausted', 'paused', 'error', 'done'].includes(a.status)).map((a) => a.id);
-    return ready.find((j) => others.every((id) => (j.failedOn || []).includes(id))) || null;
+    return ready.find((j) => others.every((id) => (j.failedOn || []).includes(id) || (j.connOn || []).includes(id))) || null;
   }
 
   async _worker(acct, index) {
@@ -375,6 +376,7 @@ class BulkRunner extends EventEmitter {
     const tag = `${acct.label} · #${job.n}/${b.jobs.length}`;
     const prompt = b.prompts[job.p] || '';
     const { images, tags } = jobImages(b, job);
+    let sent = false; // generate sudah dimulai (galat sambungan sesudahnya = tanggungan TUGAS, sebelumnya = tanggungan AKUN)
     try {
       this._log(`[${tag}] Menyambungkan ke Google Flow…`);
       const session = await this.getSession(acct.id);
@@ -390,6 +392,7 @@ class BulkRunner extends EventEmitter {
         await Promise.resolve().then(() => session.newProject()).catch((e) => this._log(`[${tag}] Project baru belum dibuat: ${e.message}`));
       }
       acct.jobsRun++;
+      sent = true;
       const res = await session.generate({ prompt, images, tags, reuseRefs: true, options: { ...b.options, count: job.count } }, {
         onLog: (t) => this._log(`[${tag}] ${t}`),
         shouldStop: () => this.stopRequested,
@@ -450,25 +453,36 @@ class BulkRunner extends EventEmitter {
         return false;
       }
       if (CONN_ERRORS.has(code)) {
-        acct.connFails = (acct.connFails || 0) + 1;
         acct.note = code;
         acct.fresh = true; // tugas berikutnya di akun ini dimulai di project Flow baru yang bersih
-        if (acct.connFails >= MAX_CONN_FAILS) {
+        if (!sent) {
+          // gagal MENYAMBUNG ke browser akun (tugas belum dikirim) → kesehatan akun; jatah tugas tidak tersentuh
           job.status = 'pending'; job.accountId = null; job.error = code;
-          acct.status = 'error';
-          this._log(`[${acct.label}] Akun dilewati: sambungan ke browser gagal ${acct.connFails}× berturut-turut (${code}).`);
+          acct.connFails = (acct.connFails || 0) + 1;
+          if (acct.connFails >= MAX_CONN_FAILS) {
+            acct.status = 'error';
+            this._log(`[${acct.label}] Akun dilewati: tidak bisa tersambung ke browser ${acct.connFails}× berturut-turut (${code}).`);
+            this._emit();
+            return false;
+          }
+          acct.backoff = Math.min(MAX_BACKOFF, acct.backoff * 2);
+          this._log(`[${tag}] Belum tersambung ke browser akun (${code}) — menyambung ulang setelah jeda (${acct.connFails}/${MAX_CONN_FAILS}); tugas dikembalikan ke antrean…`);
           this._emit();
-          return false;
+          return true;
         }
         if ((job.connRetries || 0) < MAX_JOB_CONN) {
+          // sambungan putus DI TENGAH tugas → kirim ulang tanpa memakai jatah percobaan (maks. MAX_JOB_CONN× per tugas);
+          // jeda singkat + akun lain didahulukan agar tidak langsung diambil akun yang sama
           job.status = 'pending'; job.accountId = null; job.error = code;
           job.connRetries = (job.connRetries || 0) + 1;
+          job.connOn = [...new Set([...(job.connOn || []), acct.id])];
+          job.retryAt = Date.now() + RETRY_DELAY * this.unitMs;
           acct.backoff = Math.min(MAX_BACKOFF, acct.backoff * 2);
-          this._log(`[${tag}] Sambungan ke browser akun terputus (${code}) — tugas dikembalikan ke antrean, akun menyambung ulang setelah jeda (${acct.connFails}/${MAX_CONN_FAILS})…`);
+          this._log(`[${tag}] Sambungan ke browser terputus di tengah tugas (${code}) — tugas dikirim ulang (${job.connRetries}/${MAX_JOB_CONN})…`);
           this._emit();
-          return true; // jeda dulu (akun lain boleh mengambil tugas ini)
+          return true;
         }
-        // tugas ini sudah berulang kali memutus sambungan → dihitung sebagai percobaan biasa di bawah
+        // tugas ini sudah berulang kali memutus sambungan → dihitung sebagai percobaan biasa di bawah (bukan kesalahan akun)
       }
       if (ACCOUNT_FATAL.has(code)) {
         job.status = 'pending'; job.accountId = null;

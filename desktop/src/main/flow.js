@@ -135,7 +135,16 @@ class FlowSession extends EventEmitter {
   async openForLogin() {
     const exe = this.getBrowser().path;
     await this.freeProfile();
-    browser.launchBrowser({ exe, profileDir: this.profileDir, url: this.loginUrl, plain: true, extraArgs: this.extraArgs });
+    // diingat agar pemulihan PROFILE_IN_USE di connect() tidak menutup jendela login pengguna
+    this.manualChild = browser.launchBrowser({ exe, profileDir: this.profileDir, url: this.loginUrl, plain: true, extraArgs: this.extraArgs });
+  }
+
+  /** Kartu login atau jendela login manual ("Login di browser biasa") akun ini masih terbuka? */
+  async loginWindowOpen() {
+    if (this.cardChild) return true;
+    if (this.manualChild && !(await browser.waitChild(this.manualChild, 0))) return true;
+    this.manualChild = null;
+    return false;
   }
 
   /**
@@ -262,8 +271,8 @@ class FlowSession extends EventEmitter {
       try { port = await browser.waitForDebugPort(this.profileDir, CONNECT_WAIT_MS); } catch (e) {
         // Peluncuran diserahkan ke proses lama profil ini (mis. jendela diperkecil di luar layar yang tak terlihat
         // pengguna, atau daftar proses tadi tidak terbaca) → tutup SEMUA proses profil ini lalu luncurkan sekali lagi.
-        // Tidak dilakukan saat kartu login sedang terbuka.
-        if (e.message !== 'PROFILE_IN_USE' || this.cardChild) throw e;
+        // Tidak dilakukan saat kartu login / jendela login manual pengguna masih terbuka.
+        if (e.message !== 'PROFILE_IN_USE' || await this.loginWindowOpen()) throw e;
         const r = await browser.killProfile(this.profileDir).catch(() => ({ killed: 0 }));
         if (!r.killed) throw e;
         launch();

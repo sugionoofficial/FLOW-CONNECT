@@ -351,3 +351,18 @@ test('Bulk: sambungan browser terputus sesaat → tugas TIDAK dihitung gagal, ak
   assert.strictEqual(res2.skipped, 2, 'tugas tersisa "terlewat" (bisa dilanjutkan), bukan gagal');
   assert.strictEqual(res2.failed, 0);
 });
+
+test('Bulk: tugas yang selalu memutus sambungan tidak dikirim ulang tanpa akhir (jatah sambungan per tugas, lalu percobaan biasa)', async () => {
+  const store = mkStore(ACCS.slice(0, 2));
+  // prompt "macet" selalu CDP_TIMEOUT di akun mana pun; tugas lain berhasil (connFails akun direset tiap berhasil)
+  const fs = fakeSessions((id, n, job) => (job.prompt === 'macet' ? 'CDP_TIMEOUT' : null));
+  const r = new BulkRunner({ store, getSession: fs.get, unitMs: 1 });
+  r.start({ prompts: ['a', 'macet', 'b', 'c', 'd', 'e'], options: { kind: 'image', count: 1 }, accounts: ACCS.slice(0, 2).map((a) => ({ id: a.id })), minDelay: 3, maxDelay: 3, parallel: true });
+  const res = await done(r);
+  const b = store.data.bulk;
+  const stuck = b.jobs.filter((j) => b.prompts[j.p] === 'macet');
+  const sends = fs.log.filter((x) => x[0] === 'gen' && x[2] === 'macet').length;
+  assert.ok(stuck.every((j) => j.status === 'failed' || j.status === 'skipped'), 'tugas macet berakhir gagal/terlewat');
+  assert.ok(sends <= (MAX_REPLACE + 1) * (MAX_ATTEMPTS + 2), `jumlah kirim terbatas (${sends})`);
+  assert.strictEqual(res.items, 5);
+});

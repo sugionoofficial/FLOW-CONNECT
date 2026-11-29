@@ -46,6 +46,9 @@ const ACCOUNT_FATAL = new Set(['NOT_SIGNED_IN', 'BROWSER_NOT_FOUND', 'BROWSER_LA
 // menghabiskan jatah ulang, akun menyambung ulang sendiri setelah jeda; baru dilewati bila MAX_CONN_FAILS× berturut-turut.
 const CONN_ERRORS = new Set(['NOT_CONNECTED', 'BROWSER_CLOSED', 'CDP_TIMEOUT', 'CDP_CONNECT_FAILED', 'CDP_CLOSED', 'PROFILE_IN_USE']);
 const MAX_CONN_FAILS = 3;
+// per TUGAS: galat sambungan dikembalikan ke antrean tanpa jatah ulang maks. 2×; selanjutnya dihitung sebagai percobaan
+// biasa (MAX_ATTEMPTS) — tugas yang selalu membuat halaman macet tidak dikirim ulang tanpa akhir (video: kredit).
+const MAX_JOB_CONN = 2;
 
 /**
  * Satuan kerja dari prompt + gambar.
@@ -249,7 +252,7 @@ class BulkRunner extends EventEmitter {
     const s = this.store.data;
     if (s.mode !== 'auto' || !s.autoAck) throw new Error('AUTO_MODE_DISABLED');
     let n = 0;
-    for (const j of resumableJobs(b)) { j.status = 'pending'; j.error = null; j.detail = null; j.attempts = 0; j.retryAt = null; n++; }
+    for (const j of resumableJobs(b)) { j.status = 'pending'; j.error = null; j.detail = null; j.attempts = 0; j.connRetries = 0; j.retryAt = null; n++; }
     if (!n) throw new Error('NOTHING_TO_SEND');
     const upd = new Map((Array.isArray(accounts) ? accounts : []).map((a) => [a.id, a]));
     for (const a of b.accounts) {
@@ -320,9 +323,10 @@ class BulkRunner extends EventEmitter {
     if (!acct) return ready[0] || null;
     const fresh = ready.find((j) => !(j.failedOn || []).includes(acct.id));
     if (fresh) return fresh;
-    // tugas yang sudah gagal di akun ini diserahkan ke akun lain yang masih aktif; hanya diambil sendiri bila tak ada
-    const others = this.batch.accounts.some((a) => a.id !== acct.id && !['exhausted', 'paused', 'error', 'done'].includes(a.status));
-    return others ? null : ready[0] || null;
+    // tugas yang sudah gagal di akun ini diserahkan ke akun lain yang masih aktif; diambil sendiri bila SEMUA akun aktif
+    // lain juga sudah gagal mengerjakannya (dulu: tiap akun saling menunggu → Bulk menggantung tanpa akhir)
+    const others = this.batch.accounts.filter((a) => a.id !== acct.id && !['exhausted', 'paused', 'error', 'done'].includes(a.status)).map((a) => a.id);
+    return ready.find((j) => others.every((id) => (j.failedOn || []).includes(id))) || null;
   }
 
   async _worker(acct, index) {
@@ -446,20 +450,25 @@ class BulkRunner extends EventEmitter {
         return false;
       }
       if (CONN_ERRORS.has(code)) {
-        job.status = 'pending'; job.accountId = null; job.error = code;
         acct.connFails = (acct.connFails || 0) + 1;
         acct.note = code;
+        acct.fresh = true; // tugas berikutnya di akun ini dimulai di project Flow baru yang bersih
         if (acct.connFails >= MAX_CONN_FAILS) {
+          job.status = 'pending'; job.accountId = null; job.error = code;
           acct.status = 'error';
           this._log(`[${acct.label}] Akun dilewati: sambungan ke browser gagal ${acct.connFails}× berturut-turut (${code}).`);
           this._emit();
           return false;
         }
-        acct.fresh = true; // tugas berikutnya di akun ini dimulai di project Flow baru yang bersih
-        acct.backoff = Math.min(MAX_BACKOFF, acct.backoff * 2);
-        this._log(`[${tag}] Sambungan ke browser akun terputus (${code}) — tugas dikembalikan ke antrean, akun menyambung ulang setelah jeda (${acct.connFails}/${MAX_CONN_FAILS})…`);
-        this._emit();
-        return true; // jeda dulu (akun lain boleh mengambil tugas ini)
+        if ((job.connRetries || 0) < MAX_JOB_CONN) {
+          job.status = 'pending'; job.accountId = null; job.error = code;
+          job.connRetries = (job.connRetries || 0) + 1;
+          acct.backoff = Math.min(MAX_BACKOFF, acct.backoff * 2);
+          this._log(`[${tag}] Sambungan ke browser akun terputus (${code}) — tugas dikembalikan ke antrean, akun menyambung ulang setelah jeda (${acct.connFails}/${MAX_CONN_FAILS})…`);
+          this._emit();
+          return true; // jeda dulu (akun lain boleh mengambil tugas ini)
+        }
+        // tugas ini sudah berulang kali memutus sambungan → dihitung sebagai percobaan biasa di bawah
       }
       if (ACCOUNT_FATAL.has(code)) {
         job.status = 'pending'; job.accountId = null;
@@ -557,4 +566,4 @@ function fmtDuration(ms) {
   return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
 }
 
-module.exports = { BulkRunner, planBulk, bulkUnits, jobImages, cleanPrompts, fmtDuration, bulkSummary, resumableJobs, MAX_BULK, DELAY, MAX_ATTEMPTS, MAX_REPLACE, MAX_CONN_FAILS, CONN_ERRORS };
+module.exports = { BulkRunner, planBulk, bulkUnits, jobImages, cleanPrompts, fmtDuration, bulkSummary, resumableJobs, MAX_BULK, DELAY, MAX_ATTEMPTS, MAX_REPLACE, MAX_CONN_FAILS, MAX_JOB_CONN, CONN_ERRORS };

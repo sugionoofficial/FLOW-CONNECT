@@ -102,3 +102,32 @@ export async function chatCall({ fetchFn = fetch, base, secret, payload, headers
     return first
   }
 }
+
+/**
+ * Model Workers AI yang BUKAN model chat walau berkategori "Text Generation":
+ * Clef/Clairic (model keputusan — butuh state + schema), Llama Guard (moderasi),
+ * varian *-lora (butuh adaptor LoRA). Disembunyikan dari "Ambil model".
+ */
+export function isNonChatModel(id) {
+  return /(^|\/)(clef|clairic)(-[a-z0-9.-]+)?$|llama-guard|-lora$/i.test(String(id ?? ''))
+}
+
+const truthyFlag = (v) => v === true || v === 'true' || v === 1 || v === '1'
+
+/**
+ * Urutan model yang dicoba untuk satu permintaan chat: pilihan pengguna → bawaan admin → model lain
+ * (bila ada gambar: hanya model yang bisa membaca gambar). Model yang tidak aktif / tidak ada tidak
+ * lagi menggagalkan permintaan — langsung memakai cadangan.
+ * @param {any[]} all  model aktif, sudah urut (is_default desc, sort)
+ */
+export function fallbackChain(all, wantedId, hasImage, max = 3) {
+  const list = (Array.isArray(all) ? all : []).filter((m) => m && m.provider?.kind === 'openai_compat' && !isNonChatModel(m.model_id))
+  const vis = (m) => truthyFlag(m?.config?.vision)
+  const wanted = list.find((m) => m.id === wantedId)
+  const def = list.find((m) => m.is_default)
+  const rest = list.filter((m) => !hasImage || vis(m))
+  // pilihan pengguna selalu dicoba dulu (walau tanpa label "gambar") — admin bisa saja belum menandainya
+  return [wanted, def && (!hasImage || vis(def)) ? def : null, ...rest]
+    .filter((m, i, a) => m && a.indexOf(m) === i)
+    .slice(0, max)
+}

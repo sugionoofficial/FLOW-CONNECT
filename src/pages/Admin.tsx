@@ -459,8 +459,10 @@ function CloudflareConnect({ provider, models, onClose, onSaved }: { provider: P
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const id = provider?.id ?? 'cloudflare'
+  // status lokal: modal tetap terbuka setelah simpan pertama, jadi percobaan ulang harus memakai jalur update
+  const [known, setKnown] = useState(() => ({ exists: !!provider, hasKey: !!provider?.key_hint, hasModels: models.some((m) => m.provider_id === id) }))
   const accountOk = /^[A-Za-z0-9]{16,64}$/.test(account)
-  const needToken = !provider?.key_hint
+  const needToken = !known.hasKey
   const canSave = accountOk && (!needToken || token.trim().length >= 8) && !busy
 
   const save = async () => {
@@ -468,23 +470,26 @@ function CloudflareConnect({ provider, models, onClose, onSaved }: { provider: P
     setResult(null)
     try {
       const base_url = cfBase(account)
-      const { error: pErr } = provider
+      const { error: pErr } = known.exists
         ? await supabase.from('ai_providers').update({ base_url }).eq('id', id)
-        : await supabase.from('ai_providers').insert({ id, name: 'Cloudflare Workers AI', kind: 'openai_compat', base_url, notes: CF_NOTES, enabled: false })
+        : await supabase.from('ai_providers').upsert({ id, name: 'Cloudflare Workers AI', kind: 'openai_compat', base_url, notes: CF_NOTES, enabled: false }, { onConflict: 'id' })
       if (pErr) throw pErr
+      setKnown((k) => ({ ...k, exists: true }))
       if (token.trim()) {
         const { error } = await supabase.rpc('admin_set_provider_key', { p_provider: id, p_key: token.trim() })
         if (error) throw error
         setToken('')
+        setKnown((k) => ({ ...k, hasKey: true }))
       }
-      if (!models.some((m) => m.provider_id === id)) {
+      if (!known.hasModels) {
         const rows = CF_DEFAULT_MODELS.map((m) => ({
           provider_id: id, model_id: m.model_id, label: m.label, category: 'chat' as Category, enabled: true, is_default: false, sort: m.sort,
           price_note: `Gratis 10.000 neuron/hari · lalu $${m.input_per_m} / $${m.output_per_m} per 1 jt token`,
           config: { ...(m.vision ? { vision: 1 } : {}), input_per_m: m.input_per_m, output_per_m: m.output_per_m, output_modalities: ['text'] },
         }))
-        const { error } = await supabase.from('ai_models').insert(rows)
+        const { error } = await supabase.from('ai_models').upsert(rows, { onConflict: 'provider_id,model_id,category', ignoreDuplicates: true })
         if (error) throw error
+        setKnown((k) => ({ ...k, hasModels: true }))
       }
       // uji: ambil katalog model Cloudflare dengan token & Account ID yang baru disimpan
       const { data, error } = await supabase.functions.invoke('prompt-chat', { body: { action: 'list_models', provider: id } })
@@ -516,7 +521,7 @@ function CloudflareConnect({ provider, models, onClose, onSaved }: { provider: P
         <Field label="Cloudflare Account ID">
           <input className={clsx(input, 'font-mono')} value={account} onChange={(e) => setAccount(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 64))} placeholder="32 karakter, mis. 0123456789abcdef0123456789abcdef" aria-label="Cloudflare Account ID" />
         </Field>
-        <Field label={needToken ? 'API Token' : `API Token (kosongkan untuk tetap memakai ${provider?.key_hint})`}>
+        <Field label={needToken ? 'API Token' : 'API Token (kosongkan untuk tetap memakai token yang tersimpan)'}>
           <input type="password" autoComplete="off" className={clsx(input, 'font-mono')} value={token} onChange={(e) => setToken(e.target.value)} placeholder="API Token Cloudflare" aria-label="API Token Cloudflare" />
         </Field>
         <p className="text-xs text-white/45">Token disimpan terenkripsi di Supabase Vault dan hanya dipakai server. Aplikasi PC tidak pernah menerima token ini. Gratis 10.000 neuron/hari; setelah itu butuh paket Workers Paid.</p>

@@ -212,8 +212,11 @@ async function connectAccount(id, { project = false } = {}) {
   else if (s.mode && s.mode !== want && !((queue.running || bulk.running) && want === 'minimized' && s.mode === 'hidden')) await s.relaunch(want);
   else await s.ensurePage();
   const a = account(id);
+  // status yang galat (PC sibuk / halaman sedang dimuat) BUKAN tanda keluar akun → baca ulang dulu, jangan langsung
+  // meluncurkan ulang browser ke jendela diperkecil
   let st = await s.status();
-  if (s.mode === 'hidden' && !st.signedIn && a.signedInAt) {
+  if (st.error) st = await s.statusSure(2).catch(() => st);
+  if (s.mode === 'hidden' && !st.signedIn && !st.error && a.signedInAt) {
     send('activity', 'Flow tidak terbaca di mode tersembunyi — mencoba jendela diperkecil…');
     await s.relaunch('minimized');
     st = await s.status();
@@ -263,7 +266,12 @@ async function refreshStatus(id) {
   return st;
 }
 
+// Saat Bulk/antrean berjalan, status dibaca lebih jarang (tiap ±20 dtk, bukan 4 dtk) agar 7 browser tidak dibebani
+// panggilan DevTools tambahan di tengah generate.
+let pollTick = 0;
 async function pollStatuses() {
+  pollTick++;
+  if (((bulk && bulk.running) || (queue && queue.running)) && pollTick % 5) return;
   for (const id of sessions.keys()) {
     if (sessions.get(id).connected) await refreshStatus(id).catch(() => {});
   }

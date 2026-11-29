@@ -85,6 +85,11 @@ function isGoogleCookieDomain(domain) {
   return /(^|\.)(google\.com|google|googleusercontent\.com|withgoogle\.com|usercontent\.goog)$/.test(d);
 }
 
+// batas waktu bertahap untuk daftar tab DevTools (PC sibuk → jawaban bisa lambat beberapa detik)
+const TARGET_TIMEOUTS = [4000, 8000, 15000];
+// tunggu port DevTools browser yang baru diluncurkan (banyak akun sekaligus → Chrome bisa lambat terbuka)
+const CONNECT_WAIT_MS = 45000;
+
 class FlowSession extends EventEmitter {
   /**
    * @param {object} o
@@ -121,6 +126,7 @@ class FlowSession extends EventEmitter {
     this.pageTarget = null;
     this.browserConn = null;
     this.busy = Promise.resolve();
+    this.targetTimeouts = o.targetTimeouts || TARGET_TIMEOUTS;
   }
 
   get connected() { return !!this.port; }
@@ -243,16 +249,26 @@ class FlowSession extends EventEmitter {
 
   /** Sambungkan: pakai browser profil ini yang sudah berjalan, atau jalankan baru (mode sesuai pengaturan). */
   async connect({ mode } = {}) {
-    let port = await browser.existingDebugPort(this.profileDir);
+    // browser profil ini yang sudah berjalan: beri waktu lebih bila PC sedang sibuk (jangan dikira mati lalu ditutup)
+    let port = await browser.existingDebugPort(this.profileDir, { timeout: 5000, tries: 2 });
     if (port) this.mode = browser.launchedMode(this.profileDir);
     else {
       // proses berport debug yang "tertinggal" (file port hilang) → tutup dulu, jika tidak peluncuran baru diserahkan ke sana
       const orphans = await browser.profileProcesses(this.profileDir).catch(() => []);
-      if (orphans.some((p) => p.debug)) await browser.killProfile(this.profileDir).catch(() => {});
+      if (orphans.some((p) => p.debug || p.headless)) await browser.killProfile(this.profileDir).catch(() => {});
       this.mode = mode || this.getMode();
-      const hidden = this.mode === 'hidden';
-      browser.launchBrowser({ exe: this.getBrowser().path, profileDir: this.profileDir, url: hidden ? 'about:blank' : this.flowUrl, debug: true, mode: this.mode, extraArgs: this.extraArgs });
-      port = await browser.waitForDebugPort(this.profileDir);
+      const launch = () => browser.launchBrowser({ exe: this.getBrowser().path, profileDir: this.profileDir, url: this.mode === 'hidden' ? 'about:blank' : this.flowUrl, debug: true, mode: this.mode, extraArgs: this.extraArgs });
+      launch();
+      try { port = await browser.waitForDebugPort(this.profileDir, CONNECT_WAIT_MS); } catch (e) {
+        // Peluncuran diserahkan ke proses lama profil ini (mis. jendela diperkecil di luar layar yang tak terlihat
+        // pengguna, atau daftar proses tadi tidak terbaca) → tutup SEMUA proses profil ini lalu luncurkan sekali lagi.
+        // Tidak dilakukan saat kartu login sedang terbuka.
+        if (e.message !== 'PROFILE_IN_USE' || this.cardChild) throw e;
+        const r = await browser.killProfile(this.profileDir).catch(() => ({ killed: 0 }));
+        if (!r.killed) throw e;
+        launch();
+        port = await browser.waitForDebugPort(this.profileDir, CONNECT_WAIT_MS);
+      }
     }
     this.port = port;
     this.ua = null;
@@ -303,11 +319,27 @@ class FlowSession extends EventEmitter {
     this.disconnect();
   }
 
+  /**
+   * Daftar tab browser. PC yang sibuk (banyak akun/Bulk) bisa membuat DevTools lambat menjawab → itu BUKAN berarti
+   * browser tertutup: diulang dengan batas waktu lebih panjang, lalu CDP_TIMEOUT (sambungan tetap dipertahankan).
+   * Sambungan hanya diputus bila port benar-benar menolak (proses browser sudah tidak ada).
+   */
   async _targets() {
-    try { return await browser.getJSON(this.port, '/json/list'); } catch {
-      this.disconnect();
+    const port = this.port;
+    if (!port) throw new Error('NOT_CONNECTED');
+    let refused = 0;
+    for (const t of this.targetTimeouts) {
+      try { return await browser.getJSON(port, '/json/list', 'GET', t); } catch (e) {
+        if (!browser.isRefused(e)) { refused = 0; continue; }
+        if (++refused >= 2) break; // 2× ditolak berturut-turut = browser sudah tertutup
+        await sleep(600);
+      }
+    }
+    if (refused >= 2) {
+      if (this.port === port) this.disconnect();
       throw new Error('BROWSER_CLOSED');
     }
+    throw fail('CDP_TIMEOUT', 'DevTools browser tidak menjawab (PC sedang sibuk)');
   }
 
   _isFlow(t) {
@@ -428,6 +460,21 @@ class FlowSession extends EventEmitter {
     const run = this.busy.then(fn, fn);
     this.busy = run.catch(() => {});
     return run;
+  }
+
+  /**
+   * Status yang PASTI terbaca: galat sementara (DevTools lambat, halaman sedang berpindah) diulang dulu, bukan dianggap
+   * "keluar akun" / "tanpa project" (dulu memicu project baru, NOT_SIGNED_IN atau peluncuran ulang browser).
+   */
+  async statusSure(tries = 3) {
+    let st = { connected: false };
+    for (let i = 0; i < tries; i++) {
+      st = await this.status();
+      if (!st.connected) throw new Error('NOT_CONNECTED');
+      if (!st.error) return st;
+      await this.waitReady(8000);
+    }
+    throw fail(/^[A-Z_0-9]+$/.test(st.error) ? st.error : 'CDP_TIMEOUT', 'status Flow tidak terbaca');
   }
 
   async status() {
@@ -1088,13 +1135,13 @@ class FlowSession extends EventEmitter {
       await this.beginWork();
       let res, obs;
       try {
-        let st = await this.status();
+        let st = await this.statusSure();
         if (!st.projectId) {
           say('Membuat project baru di Google Flow…');
           await this.endWork();
           await this.newProject();
           await this.beginWork();
-          st = await this.status();
+          st = await this.statusSure();
         }
         if (!st.signedIn) throw new Error('NOT_SIGNED_IN');
         stop();
@@ -1342,6 +1389,17 @@ class FlowSession extends EventEmitter {
       await this.ensureGrid(say).catch(() => {});
       const vs = await this.waitComposer(20000);
       add = vs && vs.add ? await this.call('toolbarAdd') : null;
+    }
+    if (!add) {
+      // halaman project tersangkut / belum tergambar (PC sibuk) → muat ulang project yang sama lalu tunggu lebih lama
+      const cur = await this.status().catch(() => ({}));
+      if (cur.projectId) {
+        say('Tombol unggah belum tampil — memuat ulang project Flow…');
+        await this.navigate(`${new URL(this.flowUrl).origin}/project/${cur.projectId}?hl=en`).catch(() => {});
+        await this.ensureGrid(say).catch(() => {});
+        const vs = await this.waitComposer(30000);
+        add = vs && vs.add ? await this.call('toolbarAdd') : null;
+      }
     }
     if (add) {
       await this._click(add);

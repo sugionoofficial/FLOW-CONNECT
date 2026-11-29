@@ -15,7 +15,7 @@ class CDPConnection extends EventEmitter {
     ws.addEventListener('error', () => this._onClose());
   }
 
-  static connect(url, timeoutMs = 5000) {
+  static connect(url, timeoutMs = 10000) {
     return new Promise((resolve, reject) => {
       let ws;
       try { ws = new WebSocket(url); } catch (e) { reject(e); return; }

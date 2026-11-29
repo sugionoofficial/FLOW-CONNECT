@@ -2,7 +2,7 @@
 // Bulk Generate: rencana kredit per akun, antre lintas akun, batas 300, perpindahan saat kredit habis, timer batch.
 const test = require('node:test');
 const assert = require('node:assert');
-const { BulkRunner, planBulk, bulkUnits, jobImages, fmtDuration, bulkSummary, resumableJobs, MAX_BULK, MAX_ATTEMPTS, MAX_REPLACE } = require('../src/main/bulk');
+const { BulkRunner, planBulk, bulkUnits, jobImages, fmtDuration, bulkSummary, resumableJobs, MAX_BULK, MAX_ATTEMPTS, MAX_REPLACE, MAX_CONN_FAILS } = require('../src/main/bulk');
 const { creditCost, FREE_DAILY_CREDITS } = require('../src/main/catalog');
 
 const ACCS = [1, 2, 3, 4, 5].map((i) => ({ id: 'a' + i, label: 'Akun ' + i }));
@@ -320,4 +320,34 @@ test('Bulk: akun yang gagal dipulihkan (project baru), ulangan diambil akun lain
   await done(r2);
   assert.strictEqual(store2.data.bulk.accounts[1].note, 'REFERENCE_NOT_ATTACHED');
   assert.strictEqual(bulkSummary(store2.data.bulk).items, 4);
+});
+
+test('Bulk: sambungan browser terputus sesaat → tugas TIDAK dihitung gagal, akun menyambung ulang & tetap bekerja', async () => {
+  const store = mkStore(ACCS.slice(0, 2));
+  const prompts = Array.from({ length: 12 }, (_, i) => 'p' + (i + 1));
+  // a1: DevTools lambat / terputus 2× (di bawah batas) lalu pulih
+  const fs = fakeSessions((id, n) => (id === 'a1' && n <= 2 ? (n === 1 ? 'NOT_CONNECTED' : 'CDP_TIMEOUT') : null));
+  const r = new BulkRunner({ store, getSession: fs.get, unitMs: 1 });
+  r.start({ prompts, options: { kind: 'image', count: 1 }, accounts: ACCS.slice(0, 2).map((a) => ({ id: a.id })), minDelay: 3, maxDelay: 3, parallel: true });
+  const res = await done(r);
+  const b = store.data.bulk;
+  assert.strictEqual(res.items, 12);
+  assert.strictEqual(res.failed, 0);
+  assert.strictEqual(b.replaced || 0, 0, 'tidak ada tugas pengganti untuk galat sambungan');
+  assert.ok(b.jobs.every((j) => !(j.failedOn || []).length && j.attempts === 0), 'galat sambungan tidak memakai jatah ulang tugas');
+  assert.ok(b.accounts[0].done > 0, 'a1 tetap ikut bekerja setelah tersambung lagi');
+  assert.notStrictEqual(b.accounts[0].status, 'error');
+  assert.strictEqual(b.accounts[0].connFails, 0);
+
+  // akun yang benar-benar tidak bisa disambung → dilewati setelah MAX_CONN_FAILS× (tidak berulang tanpa akhir)
+  const store2 = mkStore(ACCS.slice(1, 2));
+  const fs2 = fakeSessions(() => 'BROWSER_CLOSED');
+  const r2 = new BulkRunner({ store: store2, getSession: fs2.get, unitMs: 1 });
+  r2.start({ prompts: ['x', 'y'], options: { kind: 'image', count: 1 }, accounts: [{ id: 'a2' }], minDelay: 3, maxDelay: 3 });
+  const res2 = await done(r2);
+  const a2 = store2.data.bulk.accounts[0];
+  assert.strictEqual(a2.status, 'error');
+  assert.strictEqual(fs2.calls.a2, MAX_CONN_FAILS);
+  assert.strictEqual(res2.skipped, 2, 'tugas tersisa "terlewat" (bisa dilanjutkan), bukan gagal');
+  assert.strictEqual(res2.failed, 0);
 });

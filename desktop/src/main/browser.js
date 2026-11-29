@@ -201,10 +201,20 @@ function readPortFile(profileDir) {
 }
 
 /** Port DevTools dari browser profil ini yang SUDAH berjalan (mis. setelah aplikasi dibuka ulang). */
-async function existingDebugPort(profileDir) {
+async function existingDebugPort(profileDir, { timeout = 1500, tries = 1 } = {}) {
   const port = readPortFile(profileDir);
   if (!port) return null;
-  try { await getJSON(port, '/json/version', 'GET', 1500); return port; } catch { return null; }
+  for (let i = 0; i < tries; i++) {
+    try { await getJSON(port, '/json/version', 'GET', timeout); return port; } catch (e) {
+      if (isRefused(e)) return null; // tak ada proses di port itu
+    }
+  }
+  return null;
+}
+
+/** Galat sambungan "ditolak" = tak ada proses yang mendengarkan port itu (browser sudah tertutup), bukan sekadar lambat. */
+function isRefused(e) {
+  return !!e && (e.code === 'ECONNREFUSED' || /ECONNREFUSED/.test(String(e.message || '')));
 }
 
 async function waitForDebugPort(profileDir, timeoutMs = 20000) {
@@ -361,4 +371,4 @@ function isLoginRejectedUrl(u) {
   return /^https:\/\/accounts\.google\.com\/(v\d\/)?signin\/rejected\b/.test(String(u || ''));
 }
 
-module.exports = { findBrowsers, resolveBrowser, launchBrowser, launchedMode, modeArgs, waitForExit, cleanUserAgent, existingDebugPort, waitForDebugPort, getJSON, BASE_ARGS, PLAIN_ARGS, closeGracefully, waitChild, NetLogReader, parseProfileProcesses, profileProcesses, killProfile, isLoginRejectedUrl };
+module.exports = { findBrowsers, resolveBrowser, launchBrowser, launchedMode, modeArgs, waitForExit, cleanUserAgent, existingDebugPort, isRefused, waitForDebugPort, getJSON, BASE_ARGS, PLAIN_ARGS, closeGracefully, waitChild, NetLogReader, parseProfileProcesses, profileProcesses, killProfile, isLoginRejectedUrl };

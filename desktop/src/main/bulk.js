@@ -40,8 +40,12 @@ const JOB_FATAL = new Set(['INVALID_PROMPT', 'INVALID_IMAGE', 'FRAMES_REQUIRED',
 // FLOW_CONTENT_POLICY, GENERATE_FAILED ("tidak ada gambar" / filter keamanan), REFERENCE_NOT_ATTACHED, GENERATE_TIMEOUT, dst.
 // sering berhasil bila diulang → diulang 3× lalu diganti tugas baru.
 // galat yang membuat AKUN berhenti dipakai di batch ini (tugasnya dikembalikan ke antrean untuk akun lain)
-const ACCOUNT_FATAL = new Set(['NOT_SIGNED_IN', 'BROWSER_NOT_FOUND', 'BROWSER_LAUNCH_FAILED', 'PROFILE_IN_USE', 'BROWSER_CLOSED',
-  'CDP_CONNECT_FAILED', 'UNKNOWN_ACCOUNT', 'LOGIN_IN_PROGRESS']);
+const ACCOUNT_FATAL = new Set(['NOT_SIGNED_IN', 'BROWSER_NOT_FOUND', 'BROWSER_LAUNCH_FAILED', 'UNKNOWN_ACCOUNT', 'LOGIN_IN_PROGRESS']);
+// galat SAMBUNGAN ke browser akun (PC sibuk, DevTools lambat, browser tertutup/terputus). Dulu dihitung sebagai percobaan
+// tugas (→ "4× dicoba, Akun belum terhubung") atau langsung mematikan akun. Sekarang: tugas dikembalikan ke antrean TANPA
+// menghabiskan jatah ulang, akun menyambung ulang sendiri setelah jeda; baru dilewati bila MAX_CONN_FAILS× berturut-turut.
+const CONN_ERRORS = new Set(['NOT_CONNECTED', 'BROWSER_CLOSED', 'CDP_TIMEOUT', 'CDP_CONNECT_FAILED', 'CDP_CLOSED', 'PROFILE_IN_USE']);
+const MAX_CONN_FAILS = 3;
 
 /**
  * Satuan kerja dari prompt + gambar.
@@ -252,7 +256,7 @@ class BulkRunner extends EventEmitter {
       const u = upd.get(a.id);
       if (u && b.kind === 'video' && u.credits !== undefined && u.credits !== null) a.credits = clampInt(u.credits, 0, 1e7, a.credits);
       if (a.status !== 'exhausted' || b.kind !== 'video' || a.credits >= b.cost) { a.status = 'ready'; a.note = null; }
-      a.backoff = 1; a.fails = 0; a.jobsRun = 0;
+      a.backoff = 1; a.fails = 0; a.jobsRun = 0; a.connFails = 0;
     }
     // satu runtime: timer diteruskan dari durasi sebelumnya (jeda saat aplikasi diam tidak dihitung)
     const ran = b.finishedAt && b.startedAt ? Math.max(0, b.finishedAt - b.startedAt) : 0;
@@ -409,6 +413,7 @@ class BulkRunner extends EventEmitter {
       if (got < job.count) this._replace(job, job.count - got, `hanya ${got}/${job.count} hasil`);
       acct.done++;
       acct.fails = 0;
+      acct.connFails = 0;
       if (acct.note && acct.status === 'running') acct.note = null; // catatan galat terakhir sudah tidak berlaku
       acct.backoff = Math.max(1, acct.backoff / 2);
       if (video) { acct.credits = Math.max(0, acct.credits - b.cost * job.count); acct.used += b.cost * job.count; }
@@ -439,6 +444,22 @@ class BulkRunner extends EventEmitter {
         this._log(`[${acct.label}] ${acct.note}.`);
         this._emit();
         return false;
+      }
+      if (CONN_ERRORS.has(code)) {
+        job.status = 'pending'; job.accountId = null; job.error = code;
+        acct.connFails = (acct.connFails || 0) + 1;
+        acct.note = code;
+        if (acct.connFails >= MAX_CONN_FAILS) {
+          acct.status = 'error';
+          this._log(`[${acct.label}] Akun dilewati: sambungan ke browser gagal ${acct.connFails}× berturut-turut (${code}).`);
+          this._emit();
+          return false;
+        }
+        acct.fresh = true; // tugas berikutnya di akun ini dimulai di project Flow baru yang bersih
+        acct.backoff = Math.min(MAX_BACKOFF, acct.backoff * 2);
+        this._log(`[${tag}] Sambungan ke browser akun terputus (${code}) — tugas dikembalikan ke antrean, akun menyambung ulang setelah jeda (${acct.connFails}/${MAX_CONN_FAILS})…`);
+        this._emit();
+        return true; // jeda dulu (akun lain boleh mengambil tugas ini)
       }
       if (ACCOUNT_FATAL.has(code)) {
         job.status = 'pending'; job.accountId = null;
@@ -536,4 +557,4 @@ function fmtDuration(ms) {
   return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
 }
 
-module.exports = { BulkRunner, planBulk, bulkUnits, jobImages, cleanPrompts, fmtDuration, bulkSummary, resumableJobs, MAX_BULK, DELAY, MAX_ATTEMPTS, MAX_REPLACE };
+module.exports = { BulkRunner, planBulk, bulkUnits, jobImages, cleanPrompts, fmtDuration, bulkSummary, resumableJobs, MAX_BULK, DELAY, MAX_ATTEMPTS, MAX_REPLACE, MAX_CONN_FAILS, CONN_ERRORS };

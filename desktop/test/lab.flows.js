@@ -350,5 +350,13 @@ exports.metadata = async ({ ev, open, click, waitFor, saved, noErrors, shot, ass
   await waitFor('document.querySelector(".meta-verdict-pill")', 15000, 'hasil scan kedua');
   assert.ok(!(await ev('!!document.querySelector(".meta-ai-stamp")')), 'tanpa cap untuk file bersih');
   assert.ok(/Tidak Ada Metadata AI|Metadata Standar/.test(await pill()), await pill());
+  // video: 3 frame (12% · 50% · 85%) dijajarkan & dikirim ke model AI
+  await ev('window.__pick = ["/video/klip.webm"]');
+  await click('.meta-reset-btn');
+  await waitFor('document.querySelector(".meta-preview-box video") && document.querySelector("[data-testid=metadata-primary-action]").textContent === "Scan Metadata"', 10000, 'video siap');
+  await click('[data-testid=metadata-primary-action]');
+  await waitFor('document.querySelector(".meta-verdict-pill")', 20000, 'hasil scan video');
+  assert.ok(await ev('window.__ai.at(-1).image && window.__ai.at(-1).prompt.includes("Tipe: Video")'), 'frame video dikirim');
+  assert.ok(await ev('document.querySelector(".meta-cf-frames").textContent.includes("3 frame")'), await ev('(document.querySelector(".meta-cf-engine-box") || {}).textContent'));
   noErrors('cek metadata');
 };

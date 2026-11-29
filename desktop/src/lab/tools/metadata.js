@@ -94,7 +94,7 @@ export async function mount(ctx) {
       if (blob.size > METADATA_MAX_FILE_BYTES) { error = `Ukuran file terlalu besar (${formatBytesCompact(blob.size)}). Batas maksimal adalah ${MAX_MB} MB.`; return draw(); }
       const isVideo = (mime || '').startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(name || '');
       revoke();
-      file = { path: p, name, mime: mime || '', bytes: new Uint8Array(await blob.arrayBuffer()), size: blob.size, kind: isVideo ? 'video' : 'image', url: URL.createObjectURL(blob) };
+      file = { path: p, name, mime: mime || '', bytes: new Uint8Array(await blob.arrayBuffer()), size: blob.size, kind: isVideo ? 'video' : 'image', blob, url: URL.createObjectURL(blob) };
       previewEl = null; phase = 'ready';
     } catch (e) { error = errText(e); }
     draw();
@@ -109,20 +109,25 @@ export async function mount(ctx) {
       return c;
     };
     if (file.kind === 'image') {
-      const bmp = await createImageBitmap(new Blob([file.bytes], { type: file.mime || 'image/png' }));
-      return { url: toJpeg(bmp, bmp.width, bmp.height, 960).toDataURL('image/jpeg', 0.85), frames: 1 };
+      const bmp = await createImageBitmap(file.blob);
+      try { return { url: toJpeg(bmp, bmp.width, bmp.height, 960).toDataURL('image/jpeg', 0.85), frames: 1 }; } finally { bmp.close(); }
     }
-    const v = await loadVideoBlob(new Blob([file.bytes], { type: file.mime || 'video/mp4' }));
-    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-    const points = dur >= 1.2 ? [dur * 0.12, dur * 0.5, dur * 0.85] : [0];
-    const w = v.videoWidth || 640, hh = v.videoHeight || 360;
-    const shots = [];
-    for (const t of points) { if (dur > 0) await seek(v, Math.min(Math.max(0, t), Math.max(0, dur - 0.05))); shots.push(toJpeg(v, w, hh, 480)); }
-    const strip = canvas(shots.reduce((a, c) => a + c.width, 0) + (shots.length - 1) * 6, Math.max(...shots.map((c) => c.height)));
-    const g = strip.getContext('2d');
-    g.fillStyle = '#000'; g.fillRect(0, 0, strip.width, strip.height);
-    let x = 0; for (const c of shots) { g.drawImage(c, x, 0); x += c.width + 6; }
-    return { url: strip.toDataURL('image/jpeg', 0.85), frames: shots.length };
+    // pakai Blob berkas yang sama (tanpa salinan), lalu lepas video & URL sementaranya
+    const v = await loadVideoBlob(file.blob);
+    try {
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const points = dur >= 1.2 ? [dur * 0.12, dur * 0.5, dur * 0.85] : [0];
+      const w = v.videoWidth || 640, hh = v.videoHeight || 360;
+      const shots = [];
+      for (const t of points) { if (dur > 0) await seek(v, Math.min(Math.max(0, t), Math.max(0, dur - 0.05))); shots.push(toJpeg(v, w, hh, 480)); }
+      const strip = canvas(shots.reduce((a, c) => a + c.width, 0) + (shots.length - 1) * 6, Math.max(...shots.map((c) => c.height)));
+      const g = strip.getContext('2d');
+      g.fillStyle = '#000'; g.fillRect(0, 0, strip.width, strip.height);
+      let x = 0; for (const c of shots) { g.drawImage(c, x, 0); x += c.width + 6; }
+      return { url: strip.toDataURL('image/jpeg', 0.85), frames: shots.length };
+    } finally {
+      const u = v.src; v.removeAttribute('src'); v.load(); if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
+    }
   }
 
   async function handleScan() {

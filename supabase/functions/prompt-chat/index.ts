@@ -5,6 +5,7 @@
 // - Kunci API provider (mis. OpenCode Console) diambil dari Supabase Vault; tidak pernah dikirim ke klien.
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { providerError } from './provider-errors.mjs'
+import { chatCall, cloudflareAccountMissing } from './chat-call.mjs'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -136,29 +137,14 @@ async function pageReader(admin: any, body: any, licenseId: string | null, userI
       messages: [{ role: 'system', content: PAGE_SYSTEM }, { role: 'user', content: user }],
       max_tokens: 400, temperature: 0, stream: false,
     }
-    let ok = false, reply = '', errText: string | null = null
-    let usage: { prompt_tokens?: number; completion_tokens?: number } = {}
-    try {
-      const base = apiBase(provider.base_url)
-      const res = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', ...extraHeaders(base) },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(45_000),
-      })
-      const out = await res.json().catch(() => null)
-      if (res.ok && out?.choices?.[0]) {
-        reply = String(out.choices[0].message?.content ?? '').trim()
-        usage = out.usage ?? {}
-        ok = /\{[\s\S]*"action"[\s\S]*\}/.test(reply)
-        if (!ok) errText = reply ? `NO_JSON: ${reply.slice(0, 120)}` : 'EMPTY_REPLY'
-      } else {
-        status = res.status === 429 ? 429 : 502
-        errText = `HTTP ${res.status}: ${String(out?.error?.message ?? out?.message ?? out?.errors?.[0]?.message ?? '').slice(0, 300)}`
-      }
-    } catch (e) {
-      errText = `NETWORK: ${(e as Error).message}`.slice(0, 300)
-    }
+    const base = apiBase(provider.base_url)
+    const r = await chatCall({ base, secret, payload, headers: extraHeaders(base), timeoutMs: 45_000 })
+    const reply = r.reply
+    const usage: { prompt_tokens?: number; completion_tokens?: number } = r.usage ?? {}
+    const ok = r.ok && /\{[\s\S]*"action"[\s\S]*\}/.test(reply)
+    let errText: string | null = r.errText
+    if (r.ok && !ok) errText = `NO_JSON: ${reply.slice(0, 120)}`
+    if (!r.ok) status = r.status === 429 ? 429 : 502
     const cfg = model.config ?? {}
     const inT = usage.prompt_tokens ?? null
     const outT = usage.completion_tokens ?? null
@@ -228,6 +214,7 @@ Deno.serve(async (req) => {
     if (!prov) return json({ error: 'NOT_FOUND' }, 404)
     const base = apiBase(prov.base_url)
     const { data: secret } = await admin.rpc('ai_provider_secret', { p_provider: prov.id })
+    if (cloudflareAccountMissing(base)) return json({ error: 'PROVIDER_ERROR', detail: 'Account ID Cloudflare belum diisi (Ubah provider → Cloudflare Account ID).' }, 400)
     const cf = cloudflareSearch(base)
     if (cf) {
       // Workers AI menjawab /v1/models dengan 405 — katalognya di …/ai/models/search (format Cloudflare)
@@ -354,35 +341,14 @@ Deno.serve(async (req) => {
     max_tokens: settings?.chat_max_tokens ?? 1200,
     stream: false,
   }
-  let ok = false
-  let reply = ''
-  let errText: string | null = null
-  let usage: { prompt_tokens?: number; completion_tokens?: number } = {}
-  let status = 502
-  let errorCode = 'PROVIDER_ERROR'
-  try {
-    const base = apiBase(provider.base_url)
-    const res = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', ...extraHeaders(base) },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(90_000),
-    })
-    const out = await res.json().catch(() => null)
-    if (res.ok && out?.choices?.[0]) {
-      reply = String(out.choices[0].message?.content ?? '').trim()
-      usage = out.usage ?? {}
-      ok = !!reply
-      if (!ok) { errText = 'EMPTY_REPLY'; errorCode = 'AI_EMPTY_REPLY' }
-    } else {
-      status = res.status === 401 || res.status === 403 ? 502 : res.status === 429 ? 429 : 502
-      errText = `HTTP ${res.status}: ${String(out?.error?.message ?? out?.message ?? out?.errors?.[0]?.message ?? '').slice(0, 300)}`
-      errorCode = providerError(res.status, errText)
-    }
-  } catch (e) {
-    errText = `NETWORK: ${(e as Error).message}`.slice(0, 300)
-  }
-
+  const base = apiBase(provider.base_url)
+  const r = await chatCall({ base, secret, payload, headers: extraHeaders(base), timeoutMs: 90_000 })
+  const ok = r.ok
+  const reply = r.reply
+  const errText: string | null = r.errText
+  const usage: { prompt_tokens?: number; completion_tokens?: number } = r.usage ?? {}
+  const status = r.status === 429 ? 429 : 502
+  const errorCode = ok ? '' : providerError(r.status, errText ?? '')
   const cfg = model.config ?? {}
   const inT = usage.prompt_tokens ?? null
   const outT = usage.completion_tokens ?? null

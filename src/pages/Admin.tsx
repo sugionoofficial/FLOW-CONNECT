@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import {
-  AlertTriangle, AudioLines, BarChart3, Bot, CloudDownload, Image as ImageIcon, KeyRound, Loader2, MessageSquareText, Pencil, Plus,
+  AlertTriangle, AudioLines, BarChart3, Bot, CircleCheck, Cloud, CloudDownload, Image as ImageIcon, KeyRound, Loader2, MessageSquareText, Pencil, Plus,
   Save, Search, Send, Server, ShieldCheck, ShieldOff, Sparkles, Star, Trash2, Video,
 } from 'lucide-react'
 import clsx from 'clsx'
@@ -55,8 +55,18 @@ type RemoteModel = { id: string; name: string; context: number | null; input_per
 const CF_RE = /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/([^/]*)\/ai\/v1$/
 const cfBase = (accountId: string) => `https://api.cloudflare.com/client/v4/accounts/${accountId.trim()}/ai/v1`
 const isCloudflare = (base: string | null | undefined) => /^https:\/\/api\.cloudflare\.com\//.test(String(base ?? '').trim())
+const cfAccount = (base: string | null | undefined) => String(base ?? '').trim().match(CF_RE)?.[1] ?? ''
+const cfReady = (base: string | null | undefined) => /^[A-Za-z0-9]{16,64}$/.test(cfAccount(base))
+/** Model chat Cloudflare bawaan (sama dengan migrasi 20261202000001) — dipasang otomatis bila provider belum punya model. */
+const CF_DEFAULT_MODELS: { model_id: string; label: string; sort: number; vision?: boolean; input_per_m: number; output_per_m: number }[] = [
+  { model_id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B', sort: 10, vision: true, input_per_m: 0.27, output_per_m: 0.85 },
+  { model_id: '@cf/google/gemma-4-26b-a4b-it', label: 'Gemma 4 26B', sort: 20, vision: true, input_per_m: 0.10, output_per_m: 0.30 },
+  { model_id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast', sort: 30, input_per_m: 0.293, output_per_m: 2.253 },
+  { model_id: '@cf/zai-org/glm-4.7-flash', label: 'GLM 4.7 Flash', sort: 40, input_per_m: 0.0605, output_per_m: 0.40 },
+]
+const CF_NOTES = 'Workers AI — gratis 10.000 neuron/hari, lalu bayar sesuai pemakaian (paket Workers Paid).'
 const PRESETS: { id: string; name: string; base_url: string; notes: string }[] = [
-  { id: 'cloudflare', name: 'Cloudflare Workers AI', base_url: cfBase(''), notes: 'Workers AI — gratis 10.000 neuron/hari, lalu bayar sesuai pemakaian.' },
+  { id: 'cloudflare', name: 'Cloudflare Workers AI', base_url: cfBase(''), notes: CF_NOTES },
   { id: 'openrouter', name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', notes: '' },
   { id: 'groq', name: 'Groq', base_url: 'https://api.groq.com/openai/v1', notes: '' },
 ]
@@ -147,6 +157,7 @@ function ProvidersTab() {
   const [editModel, setEditModel] = useState<Partial<Model> & { _new?: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const [pickFor, setPickFor] = useState<Provider | null>(null)
+  const [cfFor, setCfFor] = useState<Provider | 'new' | null>(null)
 
   const load = useCallback(async () => {
     const [p, m] = await Promise.all([
@@ -233,6 +244,7 @@ function ProvidersTab() {
   const provName = useMemo(() => Object.fromEntries((providers ?? []).map((p) => [p.id, p.name])), [providers])
   const countFor = (id: string) => models.filter((m) => m.provider_id === id && m.enabled).length
   const shown = models.filter((m) => m.category === cat)
+  const hasCloudflare = (providers ?? []).some((p) => p.id === 'cloudflare' || isCloudflare(p.base_url))
   if (!providers) return <div className="flex justify-center py-12"><Loader2 className="size-6 animate-spin text-white/50" /></div>
 
   return (
@@ -243,16 +255,25 @@ function ProvidersTab() {
           <Button size="sm" onClick={() => setEditProv({ _new: true, kind: 'openai_compat', enabled: true, base_url: 'https://' })}><Plus className="size-4" /> Tambah provider</Button>
         </div>
         <div className="mt-4 grid gap-3 md:grid-cols-2">
-          {providers.map((p) => (
-            <article key={p.id} className={clsx('rounded-2xl p-5 glass', !p.enabled && 'opacity-60')} data-provider={p.id}>
+          {providers.map((p) => {
+            const cf = isCloudflare(p.base_url)
+            return (
+            <article key={p.id} className={clsx('rounded-2xl p-5 glass', !p.enabled && 'opacity-60', cf && 'ring-1 ring-orange-400/30')} data-provider={p.id}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="flex items-center gap-2 font-semibold">{p.name} <span className="font-mono text-xs text-white/40">{p.id}</span></p>
+                  <p className="flex items-center gap-2 font-semibold">
+                    {cf && <Cloud className="size-4 shrink-0 text-orange-300" />}{p.name} <span className="font-mono text-xs text-white/40">{p.id}</span>
+                  </p>
                   <p className="truncate font-mono text-xs text-white/45">{p.base_url}</p>
                 </div>
-                <Toggle on={p.enabled} onClick={() => toggleProvider(p)} label="Aktif" />
+                <Toggle on={p.enabled} onClick={() => (cf && !p.enabled && (!cfReady(p.base_url) || !p.key_hint) ? setCfFor(p) : toggleProvider(p))} label="Aktif" />
               </div>
               {p.notes && <p className="mt-3 text-xs text-white/50">{p.notes}</p>}
+              {cf && (!cfReady(p.base_url) || !p.key_hint) && (
+                <p data-cf-setup className="mt-3 flex items-start gap-2 rounded-xl border border-orange-400/25 bg-orange-400/5 p-2.5 text-xs text-orange-100/85">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> Belum terhubung — klik “Hubungkan Cloudflare”, isi Account ID dan API Token. Setelah itu model Cloudflare langsung bisa dipakai di aplikasi.
+                </p>
+              )}
               {p.enabled && !countFor(p.id) && (
                 <p className="mt-3 flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/5 p-2.5 text-xs text-amber-100/80">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> Provider ini belum punya model aktif, jadi belum muncul di aplikasi. Klik “Ambil model” lalu pilih modelnya.
@@ -266,13 +287,24 @@ function ProvidersTab() {
                   {countFor(p.id) ? `${countFor(p.id)} model aktif` : 'Belum ada model'}
                 </span>
                 <div className="flex-1" />
-                <button className={buttonClass('glass', 'sm')} onClick={() => setPickFor(p)} disabled={p.kind !== 'openai_compat'} title="Ambil daftar model dari provider"><CloudDownload className="size-3.5" /> Ambil model</button>
+                {cf && <button className={buttonClass(cfReady(p.base_url) && p.key_hint ? 'glass' : 'primary', 'sm')} onClick={() => setCfFor(p)}><Cloud className="size-3.5" /> {cfReady(p.base_url) && p.key_hint ? 'Koneksi' : 'Hubungkan Cloudflare'}</button>}
+                <button className={buttonClass('glass', 'sm')} onClick={() => setPickFor(p)} disabled={p.kind !== 'openai_compat' || (cf && !cfReady(p.base_url))} title="Ambil daftar model dari provider"><CloudDownload className="size-3.5" /> Ambil model</button>
                 <button className={buttonClass('glass', 'sm')} onClick={() => { setKeyVal(''); setKeyFor(p) }}><KeyRound className="size-3.5" /> Kunci API</button>
                 <button className={buttonClass('ghost', 'sm')} onClick={() => setEditProv({ ...p })}><Pencil className="size-3.5" /> Ubah</button>
                 <button className={buttonClass('danger', 'sm')} onClick={() => deleteProvider(p)} aria-label="Hapus provider"><Trash2 className="size-3.5" /></button>
               </div>
             </article>
-          ))}
+            )
+          })}
+          {!hasCloudflare && (
+            <article data-provider-new="cloudflare" className="flex flex-col justify-between gap-4 rounded-2xl border border-dashed border-orange-400/30 bg-orange-400/[0.03] p-5">
+              <div>
+                <p className="flex items-center gap-2 font-semibold"><Cloud className="size-4 text-orange-300" /> Cloudflare Workers AI</p>
+                <p className="mt-2 text-xs text-white/55">Model AI Cloudflare (Llama 4 Scout, Gemma 4, Llama 3.3, GLM 4.7) untuk Asisten Prompt, baca gambar, Alat Kreatif, dan AI pembaca halaman. Gratis 10.000 neuron per hari.</p>
+              </div>
+              <div><Button size="sm" onClick={() => setCfFor('new')}><Cloud className="size-4" /> Hubungkan Cloudflare</Button></div>
+            </article>
+          )}
         </div>
       </section>
 
@@ -377,6 +409,8 @@ function ProvidersTab() {
         </div>
       </Modal>
 
+      {cfFor && <CloudflareConnect provider={cfFor === 'new' ? null : cfFor} models={models} onClose={() => setCfFor(null)} onSaved={load} />}
+
       {pickFor && <ModelPicker key={pickFor.id} provider={pickFor} existing={models} onClose={() => setPickFor(null)} onAdded={() => { setPickFor(null); load() }} />}
 
       <Modal open={!!editModel} onClose={() => setEditModel(null)} title={editModel?._new ? 'Tambah model' : 'Ubah model'}>
@@ -414,6 +448,94 @@ function ProvidersTab() {
         )}
       </Modal>
     </div>
+  )
+}
+
+/* ───────────── Hubungkan Cloudflare Workers AI (Account ID + API Token → uji → aktifkan) ───────────── */
+function CloudflareConnect({ provider, models, onClose, onSaved }: { provider: Provider | null; models: Model[]; onClose: () => void; onSaved: () => void | Promise<void> }) {
+  const toast = useToast()
+  const [account, setAccount] = useState(cfAccount(provider?.base_url))
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const id = provider?.id ?? 'cloudflare'
+  // status lokal: modal tetap terbuka setelah simpan pertama, jadi percobaan ulang harus memakai jalur update
+  const [known, setKnown] = useState(() => ({ exists: !!provider, hasKey: !!provider?.key_hint, hasModels: models.some((m) => m.provider_id === id) }))
+  const accountOk = /^[A-Za-z0-9]{16,64}$/.test(account)
+  const needToken = !known.hasKey
+  const canSave = accountOk && (!needToken || token.trim().length >= 8) && !busy
+
+  const save = async () => {
+    setBusy(true)
+    setResult(null)
+    try {
+      const base_url = cfBase(account)
+      const { error: pErr } = known.exists
+        ? await supabase.from('ai_providers').update({ base_url }).eq('id', id)
+        : await supabase.from('ai_providers').upsert({ id, name: 'Cloudflare Workers AI', kind: 'openai_compat', base_url, notes: CF_NOTES, enabled: false }, { onConflict: 'id' })
+      if (pErr) throw pErr
+      setKnown((k) => ({ ...k, exists: true }))
+      if (token.trim()) {
+        const { error } = await supabase.rpc('admin_set_provider_key', { p_provider: id, p_key: token.trim() })
+        if (error) throw error
+        setToken('')
+        setKnown((k) => ({ ...k, hasKey: true }))
+      }
+      if (!known.hasModels) {
+        const rows = CF_DEFAULT_MODELS.map((m) => ({
+          provider_id: id, model_id: m.model_id, label: m.label, category: 'chat' as Category, enabled: true, is_default: false, sort: m.sort,
+          price_note: `Gratis 10.000 neuron/hari · lalu $${m.input_per_m} / $${m.output_per_m} per 1 jt token`,
+          config: { ...(m.vision ? { vision: 1 } : {}), input_per_m: m.input_per_m, output_per_m: m.output_per_m, output_modalities: ['text'] },
+        }))
+        const { error } = await supabase.from('ai_models').upsert(rows, { onConflict: 'provider_id,model_id,category', ignoreDuplicates: true })
+        if (error) throw error
+        setKnown((k) => ({ ...k, hasModels: true }))
+      }
+      // uji: ambil katalog model Cloudflare dengan token & Account ID yang baru disimpan
+      const { data, error } = await supabase.functions.invoke('prompt-chat', { body: { action: 'list_models', provider: id } })
+      if (error) {
+        await supabase.from('ai_providers').update({ enabled: false }).eq('id', id)
+        setResult({ ok: false, text: `Cloudflare menolak koneksi: ${await fnError(error)}. Periksa Account ID dan izin token (Workers AI).` })
+      } else {
+        await supabase.from('ai_providers').update({ enabled: true }).eq('id', id)
+        const n = Array.isArray(data?.models) ? data.models.length : 0
+        setResult({ ok: true, text: `Terhubung. Cloudflare menyediakan ${n} model teks. Provider diaktifkan, jadi modelnya sudah muncul di aplikasi (Asisten Prompt, Alat Kreatif, AI pembaca halaman).` })
+        toast('Cloudflare Workers AI terhubung', 'success')
+      }
+    } catch (e) {
+      setResult({ ok: false, text: errMsg(e) })
+    } finally {
+      setBusy(false)
+      await onSaved()
+    }
+  }
+
+  return (
+    <Modal open onClose={onClose} title="Hubungkan Cloudflare Workers AI">
+      <div className="flex flex-col gap-3 text-sm">
+        <ol className="list-decimal space-y-1 pl-5 text-xs text-white/60">
+          <li>Buka dasbor Cloudflare → <b>AI → Workers AI → Use REST API</b>. Salin <b>Account ID</b>.</li>
+          <li>Klik <b>Create a Workers AI API Token</b> (atau My Profile → API Tokens → templat “Workers AI”), lalu salin tokennya.</li>
+          <li>Tempel keduanya di bawah, lalu klik <b>Simpan &amp; uji</b>.</li>
+        </ol>
+        <Field label="Cloudflare Account ID">
+          <input className={clsx(input, 'font-mono')} value={account} onChange={(e) => setAccount(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 64))} placeholder="32 karakter, mis. 0123456789abcdef0123456789abcdef" aria-label="Cloudflare Account ID" />
+        </Field>
+        <Field label={needToken ? 'API Token' : 'API Token (kosongkan untuk tetap memakai token yang tersimpan)'}>
+          <input type="password" autoComplete="off" className={clsx(input, 'font-mono')} value={token} onChange={(e) => setToken(e.target.value)} placeholder="API Token Cloudflare" aria-label="API Token Cloudflare" />
+        </Field>
+        <p className="text-xs text-white/45">Token disimpan terenkripsi di Supabase Vault dan hanya dipakai server. Aplikasi PC tidak pernah menerima token ini. Gratis 10.000 neuron/hari; setelah itu butuh paket Workers Paid.</p>
+        {result && (
+          <p data-cf-result={result.ok ? 'ok' : 'error'} className={clsx('flex items-start gap-2 rounded-xl border p-3 text-xs', result.ok ? 'border-emerald-400/25 bg-emerald-400/5 text-emerald-100/90' : 'border-red-400/25 bg-red-400/5 text-red-100/90')}>
+            {result.ok ? <CircleCheck className="mt-0.5 size-3.5 shrink-0" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />} {result.text}
+          </p>
+        )}
+        <div className="mt-2 flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>{result?.ok ? 'Selesai' : 'Batal'}</Button>
+          <Button onClick={save} disabled={!canSave}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Simpan &amp; uji</Button>
+        </div>
+      </div>
+    </Modal>
   )
 }
 

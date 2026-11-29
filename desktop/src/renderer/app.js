@@ -158,8 +158,8 @@ const S = {
   flowOptions: {},
   login: null,     // { id, state, error } kartu login yang sedang berjalan
   gallery: { key: '', items: [], loading: false, error: null, thumbs: {}, selected: new Set(), busy: new Set() },
-  galleryCat: 'all', // Semua · Gambar · Video · Audio
   dlCat: 'all',
+  dlLimit: 60, // jumlah file Unduhan yang dirender (bertambah lewat "Tampilkan lagi")
   chat: { messages: [], input: '', busy: false, error: null, model: '', mode: '', catalog: null, catalogError: null, scroll: false },
   dlThumbs: {}, // path file unduhan → undefined (belum) · false (memuat) · null (tidak ada) · {url} · {missing}
   busy: new Set(),
@@ -198,14 +198,12 @@ function byDay(list, at) {
   });
   return groups;
 }
-const galleryVisible = () => S.gallery.items.filter((i) => S.galleryCat === 'all' || itemCat(i) === S.galleryCat);
 const dayHead = (g, unit, extra = '') => `<div class="day-head"><h3>${esc(g.label)}</h3><span class="muted small">${g.sub ? esc(g.sub) + ' · ' : ''}${g.items.length} ${unit}</span><span class="grow"></span>${extra}</div>`;
 const VIDEO_FILE = /\.(mp4|webm|mov|m4v)$/i;
 const AUDIO_FILE = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/i;
 // kategori hasil: gambar · video · audio (audio disiapkan untuk provider audio yang ditambahkan admin)
 const CATS = [['all', 'Semua', 'layout-grid'], ['image', 'Gambar', 'image'], ['video', 'Video', 'video'], ['audio', 'Audio', 'audio-lines']];
 const CAT_WORD = { all: 'hasil', image: 'gambar', video: 'video', audio: 'audio' };
-const itemCat = (it) => (it.isAudio ? 'audio' : it.isVideo ? 'video' : 'image');
 const fileCat = (name) => (AUDIO_FILE.test(name) ? 'audio' : VIDEO_FILE.test(name) ? 'video' : 'image');
 function catTabs(act, cur, list, catOf) {
   const n = { all: list.length, image: 0, video: 0, audio: 0 };
@@ -284,13 +282,33 @@ function readiness(needProject) {
   return null;
 }
 
+// ---------- Unduhan: kotak kecil seukuran foto ----------
+const DL_STEP = 60;
+function dlImg(x, th) {
+  const kind = fileCat(x.name);
+  const src = th && th.url ? th.url : (th === null && kind === 'image' ? fileUrl(x.path) : '');
+  return src ? `<img class="pic" src="${esc(src)}" alt="" loading="lazy" decoding="async" draggable="false">` : '';
+}
+function dlTile(x) {
+  const kind = fileCat(x.name);
+  const th = S.dlThumbs[x.path];
+  const acc0 = (accById(x.accountId) || {}).label || '—';
+  return `<div class="tile dl-tile${th && th.missing ? ' missing' : ''}" title="${esc(x.name)}\n${esc(fmtTime(x.at))} · ${esc(acc0)}">
+    <button class="media" data-act="openFile" data-path="${esc(x.path)}" aria-label="Buka ${esc(x.name)}">
+      <span class="ph">${icon(kind === 'audio' ? 'audio-lines' : kind === 'video' ? 'video' : 'file-image', 'lg')}</span>${dlImg(x, th)}
+      ${kind === 'video' ? `<span class="badge">${icon('play')}Video</span>` : kind === 'audio' ? `<span class="badge">${icon('music')}Audio</span>` : ''}${th && th.missing ? '<span class="badge warn">File tidak ditemukan</span>' : ''}
+      <span class="cap"><span class="t">${esc(x.name.replace(/ - [0-9a-f]{8}(?=\.[a-z0-9]+$)/i, ''))}</span><span class="d">${esc(fmtTime(x.at))} · ${esc(acc0)}</span></span>
+    </button>
+    <div class="acts">${btn('showFile', '', { ic: 'folder-open', cls: 'sm icon', title: 'Tampilkan di folder', data: `data-path="${esc(x.path)}"` })}${btn('forgetFile', '', { ic: 'x', cls: 'sm icon', title: 'Hapus dari daftar', data: `data-path="${esc(x.path)}"` })}</div>
+  </div>`;
+}
+
 // ---------- Halaman ----------
 const NAV = [
   ['home', 'Beranda', 'house'],
   ['accounts', 'Akun Google', 'users'],
   ['studio', 'Studio', 'wand-sparkles'],
   ['assistant', 'Asisten Prompt', 'message-square-text'],
-  ['gallery', 'Galeri', 'images'],
   ['auto', 'Otomatis', 'bot'],
   ['downloads', 'Unduhan', 'download']
 ];
@@ -1243,45 +1261,6 @@ const PAGES = {
       </div>`;
   },
 
-  gallery() {
-    const a = acc();
-    const s = a ? st(a.id) : {};
-    const warn = readiness(true);
-    const g = S.gallery;
-    const n = g.selected.size;
-    const cat = S.galleryCat;
-    const vis = galleryVisible();
-    const selectable = vis.filter((i) => i.done);
-    const allSel = selectable.length && selectable.every((i) => g.selected.has(i.mediaId));
-    return `
-      <div class="page-head"><h1>Galeri</h1><div class="tools">${accountPicker()}
-        ${btn('galleryRefresh', 'Muat ulang', { ic: 'refresh-cw', disabled: !!warn || g.loading })}
-        ${selectable.length ? btn('gallerySelectAll', allSel ? 'Batal pilih' : 'Pilih semua', { ic: 'check' }) : ''}
-        ${btn('galleryDownloadSel', n ? `Unduh (${n})` : 'Unduh', { ic: 'download', cls: 'primary', disabled: !n })}
-      </div></div>
-      ${warn || `<p class="subtitle">Project: <b>${esc(s.projectTitle || s.projectId)}</b> · ${g.items.length} hasil</p>`}
-      ${!warn ? catTabs('galleryCat', cat, g.items, itemCat) : ''}
-      ${g.error ? infobar('error', 'circle-x', 'Gagal memuat galeri.', ' ' + esc(msg({ message: g.error })), btn('galleryRefresh', 'Coba lagi', { ic: 'rotate-ccw' })) : ''}
-      ${g.loading && !g.items.length ? '<div class="activity"><div class="progress indet grow"><i></i></div></div>' : ''}
-      ${!warn && !g.loading && !vis.length && !g.error ? catEmpty(cat, ' di project ini') : ''}
-      ${!warn ? byDay(vis, (i) => i.createdAt).map((grp) => {
-        const sel = grp.items.filter((i) => i.done);
-        const all = sel.length && sel.every((i) => g.selected.has(i.mediaId));
-        return `<section class="day">${dayHead(grp, CAT_WORD[cat], sel.length ? btn('gallerySelectDay', all ? 'Batal pilih' : 'Pilih', { ic: 'check', cls: 'sm subtle', data: `data-day="${grp.key}"` }) : '')}
-        <div class="gallery">${grp.items.map((it) => `
-        <div class="tile ${g.selected.has(it.mediaId) ? 'sel' : ''}">
-          <div class="media">
-            ${icon(it.isAudio ? 'audio-lines' : it.isVideo ? 'video' : 'file-image', 'xl')}${thumbSrc(it) ? `<img class="pic" src="${esc(thumbSrc(it))}" alt="" loading="lazy">` : ''}
-            <input type="checkbox" data-change="gallerySel" data-id="${it.mediaId}" ${g.selected.has(it.mediaId) ? 'checked' : ''} aria-label="Pilih">
-            ${it.isVideo ? '<span class="badge">Video</span>' : it.isAudio ? '<span class="badge">Audio</span>' : ''}${!it.done ? '<span class="badge">Memproses…</span>' : ''}
-          </div>
-          <div class="meta"><div class="grow"><div class="t" title="${esc(it.title)}">${esc(it.title || (it.isAudio ? 'Audio' : it.isVideo ? 'Video' : 'Gambar'))}</div><div class="d">${it.createdAt ? fmtTime(it.createdAt) : ''}${S.settings.downloads.some((d) => d.mediaId === it.mediaId) ? ' · Sudah diunduh' : ''}</div></div>
-            ${btn('galleryDownload', '', { ic: g.busy.has(it.mediaId) ? 'loader-circle' : 'download', cls: 'subtle sm icon' + (g.busy.has(it.mediaId) ? ' busy' : ''), title: 'Unduh', data: `data-id="${it.mediaId}"`, disabled: !it.done || g.busy.has(it.mediaId) })}
-          </div>
-        </div>`).join('')}</div></section>`;
-      }).join('') : ''}`;
-  },
-
   auto() {
     if (!isAuto()) {
       return `
@@ -1327,28 +1306,17 @@ const PAGES = {
     const all = S.settings.downloads;
     const cat = S.dlCat;
     const d = all.filter((x) => cat === 'all' || fileCat(x.name) === cat);
-    const tile = (x) => {
-      const kind = fileCat(x.name);
-      const isV = kind === 'video';
-      const isA = kind === 'audio';
-      const th = S.dlThumbs[x.path];
-      const src = th && th.url ? th.url : (th === null && kind === 'image' ? fileUrl(x.path) : '');
-      return `<div class="tile dl-tile${th && th.missing ? ' missing' : ''}">
-        <button class="media" data-act="openFile" data-path="${esc(x.path)}" title="Buka ${esc(x.name)}">
-          ${icon(isA ? 'audio-lines' : isV ? 'video' : 'file-image', 'xl')}${src ? `<img class="pic" src="${esc(src)}" alt="" loading="lazy">` : ''}
-          ${isV ? `<span class="badge">${icon('play')}Video</span>` : isA ? `<span class="badge">${icon('music')}Audio</span>` : ''}${th && th.missing ? '<span class="badge warn">File tidak ditemukan</span>' : ''}
-        </button>
-        <div class="meta"><div class="grow"><div class="t" title="${esc(x.path)}">${esc(x.name)}</div><div class="d">${fmtTime(x.at)} · ${esc((accById(x.accountId) || {}).label || '—')}</div></div>
-          ${btn('showFile', '', { ic: 'folder-open', cls: 'sm subtle icon', title: 'Tampilkan di folder', data: `data-path="${esc(x.path)}"` })}${btn('forgetFile', '', { ic: 'x', cls: 'sm subtle icon', title: 'Hapus dari daftar', data: `data-path="${esc(x.path)}"` })}
-        </div>
-      </div>`;
-    };
+    // Ringan: hanya DL_STEP berkas pertama yang dirender (sisanya lewat "Tampilkan lagi"), thumbnail kecil buatan aplikasi.
+    let left = S.dlLimit;
+    const groups = byDay(d, (x) => x.at).map((g) => { const shown = g.items.slice(0, Math.max(0, left)); left -= shown.length; return { ...g, shown }; }).filter((g) => g.shown.length);
+    const more = d.length - Math.min(d.length, S.dlLimit);
     return `
       <div class="page-head"><h1>Unduhan</h1><div class="tools">${btn('openDownloads', 'Buka folder unduhan', { ic: 'folder-open' })}</div></div>
-      <p class="subtitle"><span class="mono">${esc(S.settings.downloadDir)}</span>${all.length ? ` · ${all.length} file` : ''}</p>
+      <p class="subtitle">Semua hasil generate dari semua akun · <span class="mono">${esc(S.settings.downloadDir)}</span>${all.length ? ` · ${all.length} file` : ''}</p>
       ${all.length ? catTabs('dlCat', cat, all, (x) => fileCat(x.name)) : ''}
-      ${d.length ? byDay(d, (x) => x.at).map((grp) => `<section class="day">${dayHead(grp, 'file')}<div class="gallery">${grp.items.map(tile).join('')}</div></section>`).join('')
-        : all.length ? catEmpty(cat, ' di unduhan') : `<div class="card empty">${icon('download', 'xl')}<div>Belum ada unduhan.</div><div class="muted small">Unduh hasil dari Galeri, atau aktifkan unduh otomatis di Mode Otomatis.</div></div>`}`;
+      ${groups.length ? groups.map((grp) => `<section class="day">${dayHead(grp, 'file')}<div class="dl-grid">${grp.shown.map(dlTile).join('')}</div></section>`).join('')
+        + (more > 0 ? `<div class="actionbar center">${btn('dlMore', `Tampilkan ${Math.min(more, DL_STEP)} lagi`, { ic: 'chevron-down' })}<span class="muted small">${more} file belum ditampilkan</span></div>` : '')
+        : all.length ? catEmpty(cat, ' di unduhan') : `<div class="card empty">${icon('download', 'xl')}<div>Belum ada unduhan.</div><div class="muted small">Hasil generate dari semua akun otomatis masuk ke sini (aktifkan unduh otomatis di Mode Otomatis), atau unduh dari pratinjau Studio.</div></div>`}`;
   },
 
   settings() {
@@ -1566,8 +1534,8 @@ function afterRender() {
     bar.style.width = (t ? (d / t) * 100 : 0) + '%';
   }
   if (S.page === 'assistant' && S.chat.scroll) { const l = $('#chat-list'); if (l) l.scrollTop = l.scrollHeight; S.chat.scroll = false; }
-  if (S.page === 'gallery' || S.page === 'studio') loadThumbs();
-  if (['downloads', 'gallery', 'studio'].includes(S.page)) loadDlThumbs();
+  if (S.page === 'studio') loadThumbs();
+  if (S.page === 'downloads' || S.page === 'studio') loadDlThumbs();
 }
 
 function go(page) {
@@ -1576,7 +1544,7 @@ function go(page) {
   $('#page').scrollTop = 0;
   render();
   $('#page').focus();
-  if (page === 'gallery' || page === 'studio') galleryAutoLoad();
+  if (page === 'studio') galleryAutoLoad();
   if (page === 'studio' && S.studioTab === 'skill') { skillsLoad(false); if (!S.chat.catalog) chatCatalog(false).then(() => render()); }
   if (page === 'assistant') {
     S.chat.scroll = true;
@@ -1954,7 +1922,7 @@ const ACTIONS = {
     if (galleryKey()) galleryLoad(false); // muat ulang daftar (tanpa mengosongkan hasil yang sudah tampil)
   },
 
-  // Galeri
+  // Pratinjau hasil Studio (daftar project akun aktif)
   galleryRefresh: () => { S.gallery.thumbs = Object.fromEntries(Object.entries(S.gallery.thumbs).filter(([, v]) => v)); return galleryLoad(true); },
   thumbRetry: (el) => { delete S.gallery.thumbs[el.dataset.id]; render(); },
   chatSend: () => chatSend(),
@@ -1979,24 +1947,9 @@ const ACTIONS = {
     go('studio');
     toast('Prompt dipindahkan ke Studio. Periksa lalu tekan ' + (isAuto() ? 'Generate.' : 'Kirim ke Flow.'), 'ok');
   },
-  galleryCat: (el) => { S.galleryCat = el.dataset.cat; render(); },
-  dlCat: (el) => { S.dlCat = el.dataset.cat; render(); },
-  gallerySelectDay: (el) => {
-    const g = S.gallery;
-    const day = galleryVisible().filter((i) => i.done && dayKey(i.createdAt) === el.dataset.day);
-    if (day.every((i) => g.selected.has(i.mediaId))) day.forEach((i) => g.selected.delete(i.mediaId));
-    else day.forEach((i) => g.selected.add(i.mediaId));
-    render();
-  },
-  gallerySelectAll: () => {
-    const g = S.gallery;
-    const vis = galleryVisible().filter((i) => i.done);
-    if (vis.length && vis.every((i) => g.selected.has(i.mediaId))) vis.forEach((i) => g.selected.delete(i.mediaId));
-    else vis.forEach((i) => g.selected.add(i.mediaId));
-    render();
-  },
+  dlCat: (el) => { S.dlCat = el.dataset.cat; S.dlLimit = DL_STEP; render(); },
+  dlMore: () => { S.dlLimit += DL_STEP; render(); },
   galleryDownload: (el) => downloadItems([el.dataset.id]),
-  galleryDownloadSel: () => downloadItems([...S.gallery.selected]),
 
   // Otomatis
   enableAuto: () => enableAuto(),
@@ -2173,7 +2126,7 @@ async function enableAuto() {
   return true;
 }
 
-// ---------- Galeri: muat & thumbnail ----------
+// ---------- Pratinjau hasil Studio (project akun aktif): muat & thumbnail ----------
 function galleryKey() {
   const a = acc();
   const s = a ? st(a.id) : {};
@@ -2197,7 +2150,7 @@ function galleryFollow() {
 let refreshSoonTimer = null;
 function galleryRefreshSoon() {
   clearTimeout(refreshSoonTimer);
-  refreshSoonTimer = setTimeout(() => { if (galleryKey() && (S.page === 'gallery' || S.page === 'studio')) galleryLoad(false); }, 1500);
+  refreshSoonTimer = setTimeout(() => { if (galleryKey() && S.page === 'studio') galleryLoad(false); }, 1500);
 }
 function galleryAutoLoad() {
   const k = galleryKey();
@@ -2236,23 +2189,51 @@ function thumbSrc(it, local) {
 }
 // thumbnail file unduhan (dibuat aplikasi, kecil) — halaman Unduhan, dan cadangan galeri bila Flow tidak memberi gambar
 let dlThumbRunning = 0;
+/** data URL JPEG → blob: URL (sekali), agar render ulang tidak mengurai ulang base64 besar. */
+function blobUrlOf(dataUrl) {
+  const m = /^data:([^;,]+);base64,(.*)$/.exec(dataUrl || '');
+  if (!m) return dataUrl;
+  const bin = atob(m[2]);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return URL.createObjectURL(new Blob([u8], { type: m[1] }));
+}
+/** File Unduhan yang sedang dirender (urut tanggal, dipotong S.dlLimit). */
+function dlShown() {
+  const d = S.settings.downloads.filter((x) => S.dlCat === 'all' || fileCat(x.name) === S.dlCat);
+  return [...d].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, S.dlLimit);
+}
+/** Pasang thumbnail ke kotak yang sudah ada tanpa merender ulang seluruh halaman. */
+function dlPatch(p) {
+  const x = S.settings.downloads.find((d) => d.path === p);
+  const th = S.dlThumbs[p];
+  if (!x || (th && th.missing)) return render();
+  for (const b of document.querySelectorAll('#page .dl-tile button.media')) {
+    if (b.dataset.path !== p || b.querySelector('img.pic')) continue;
+    const html = dlImg(x, th);
+    if (html) b.querySelector('.ph').insertAdjacentHTML('afterend', html);
+  }
+}
 function loadDlThumbs() {
   let paths = [];
-  if (S.page === 'downloads') paths = S.settings.downloads.map((d) => d.path);
-  else if (S.page === 'gallery' || S.page === 'studio') {
+  if (S.page === 'downloads') paths = dlShown().map((d) => d.path);
+  else if (S.page === 'studio') {
     const g = S.gallery;
     paths = g.items.filter((i) => g.thumbs[i.mediaId] === null || (i.isVideo && !g.thumbs[i.mediaId]))
       .map((i) => (S.settings.downloads.find((d) => d.mediaId === i.mediaId) || {}).path).filter(Boolean);
   }
   const todo = paths.filter((p) => S.dlThumbs[p] === undefined);
-  while (dlThumbRunning < 3 && todo.length) {
+  while (dlThumbRunning < 4 && todo.length) {
     const p = todo.shift();
     S.dlThumbs[p] = false;
     dlThumbRunning++;
     call('files:thumb', p)
-      .then((r) => { S.dlThumbs[p] = r || null; })
+      .then((r) => { S.dlThumbs[p] = r && r.url ? { url: blobUrlOf(r.url) } : r || null; })
       .catch(() => { S.dlThumbs[p] = null; })
-      .finally(() => { dlThumbRunning--; if (['downloads', 'gallery', 'studio'].includes(S.page)) render(); });
+      .finally(() => {
+        dlThumbRunning--;
+        if (S.page === 'downloads') { dlPatch(p); loadDlThumbs(); } else if (S.page === 'studio') render();
+      });
   }
 }
 let thumbRunning = 0;
@@ -2269,7 +2250,7 @@ function loadThumbs() {
     call('flow:thumb', a.id, it)
       .then((url) => { g.thumbs[it.mediaId] = url || null; })
       .catch(() => { g.thumbs[it.mediaId] = null; })
-      .finally(() => { thumbRunning--; if (S.page === 'gallery' || S.page === 'studio') render(); });
+      .finally(() => { thumbRunning--; if (S.page === 'studio') render(); });
   }
 }
 async function downloadItems(ids) {
@@ -2733,9 +2714,8 @@ document.addEventListener('click', (e) => {
 });
 
 const CHANGES = {
-  pickAccount: async (el) => { S.settings = await call('settings:set', { activeAccountId: el.value }); render(); if (S.page === 'gallery') galleryAutoLoad(); },
+  pickAccount: async (el) => { S.settings = await call('settings:set', { activeAccountId: el.value }); render(); if (S.page === 'studio') galleryAutoLoad(); },
   waitResults: (el) => { S.studio.waitResults = el.checked; },
-  gallerySel: (el) => { if (el.checked) S.gallery.selected.add(el.dataset.id); else S.gallery.selected.delete(el.dataset.id); render(); },
   theme: async (el) => { S.settings = await call('settings:set', { theme: el.value }); render(); },
   browserWindow: async (el) => { S.settings = await call('settings:set', { browserWindow: el.value }); render(); toast('Berlaku saat akun dihubungkan / bekerja berikutnya.', 'info'); },
   autoProject: async (el) => { S.settings = await call('settings:set', { autoProject: el.checked }); render(); },
@@ -2943,9 +2923,9 @@ function helpDialog() {
       <li><div><b>Studio → Alat.</b><div class="muted small">12 alat Google Flow (dibuka di jendela Flow) + alat lokal gratis: frame dari video, potong rasio, pecah grid, konversi, hapus latar polos, ganti nama massal.</div></div></li>
       <li><div><b>Studio → Skill.</b><div class="muted small">Isi formulir singkat → prompt detail + setelan otomatis. Simpan skill sendiri, ekspor/impor .json, dan skill dari admin muncul tanpa update.</div></div></li>
       <li><div><b>Mode Aman vs Otomatis.</b><div class="muted small">Aman: jendela Flow muncul, Anda menekan Generate. Otomatis: aplikasi menekan Generate, menunggu, mengunduh — sepenuhnya tersembunyi.</div></div></li>
-      <li><div><b>Galeri / Unduhan.</b><div class="muted small">Lihat semua hasil project dan simpan ke PC.</div></div></li>
+      <li><div><b>Unduhan.</b><div class="muted small">Semua hasil generate dari semua akun, tersimpan di PC — dikelompokkan per tanggal.</div></div></li>
     </ol>
-    <p class="small mt16">Pintasan: Ctrl+1…7 pindah halaman · Alt+1/2/3 Studio → Buat/Alat/Skill · Ctrl+, Pengaturan · Ctrl+N tambah akun · Ctrl+O pilih gambar · F1 panduan.</p>`,
+    <p class="small mt16">Pintasan: Ctrl+1…6 pindah halaman · Alt+1/2/3 Studio → Buat/Alat/Skill · Ctrl+, Pengaturan · Ctrl+N tambah akun · Ctrl+O pilih gambar · F1 panduan.</p>`,
     buttons: [{ label: 'Tutup', value: 'ok', primary: true }]
   });
 }
@@ -2969,7 +2949,7 @@ async function init() {
   document.body.classList.toggle('mica', !!chrome.mica);
   render();
 
-  fc.on('statuses', (s) => { S.statuses = s; render(); if (S.page === 'gallery' || S.page === 'studio') galleryAutoLoad(); });
+  fc.on('statuses', (s) => { S.statuses = s; render(); if (S.page === 'studio') galleryAutoLoad(); });
   fc.on('settings', (s) => { S.settings = s; render(); });
   fc.on('queue', (q) => {
     const sig = (x) => x.running + '|' + x.jobs.map((j) => j.id + j.status).join(',');

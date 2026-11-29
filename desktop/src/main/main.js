@@ -950,9 +950,8 @@ function buildMenu() {
         { label: 'Studio → Alat', click: go('studio:alat') },
         { label: 'Studio → Skill', click: go('studio:skill') },
         { label: 'Asisten Prompt', accelerator: 'CmdOrCtrl+4', click: go('assistant') },
-        { label: 'Galeri', accelerator: 'CmdOrCtrl+5', click: go('gallery') },
-        { label: 'Otomatis', accelerator: 'CmdOrCtrl+6', click: go('auto') },
-        { label: 'Unduhan', accelerator: 'CmdOrCtrl+7', click: go('downloads') },
+        { label: 'Otomatis', accelerator: 'CmdOrCtrl+5', click: go('auto') },
+        { label: 'Unduhan', accelerator: 'CmdOrCtrl+6', click: go('downloads') },
         { type: 'separator' },
         { role: 'resetZoom', label: 'Ukuran asli' }, { role: 'zoomIn', label: 'Perbesar' }, { role: 'zoomOut', label: 'Perkecil' },
         { type: 'separator' },
@@ -1044,7 +1043,7 @@ function runSmoke() {
       license.emit('change', license.state());
       await new Promise((r) => setTimeout(r, 500));
       const pages = [];
-      for (const p of ['home', 'accounts', 'studio', 'gallery', 'auto', 'downloads', 'settings']) {
+      for (const p of ['home', 'accounts', 'studio', 'auto', 'downloads', 'settings']) {
         const h1 = await win.webContents.executeJavaScript(`(async () => { document.querySelector('[data-page="${p}"]').click(); await new Promise(r => setTimeout(r, 150)); const h = document.querySelector('#page h1'); return h ? h.textContent : null; })()`);
         if (!h1) return fail('halaman ' + p + ' kosong');
         pages.push(h1);

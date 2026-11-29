@@ -38,7 +38,21 @@ const MOCK = `(() => {
       x.fillStyle = '#ffffff'; x.fillRect(W * 0.35, H * 0.3, W * 0.3, H * 0.4);
       x.fillStyle = '#d00000'; x.beginPath(); x.arc(W / 2, H / 2, H * 0.12, 0, 7); x.fill();
     }
-    return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    const out = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    return /comfy/.test(name) ? withText(out, 'workflow', '{"3":{"class_type":"KSampler","inputs":{"seed":42}},"4":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"sdxl.safetensors"}}}') : out;
+  }
+  // PNG + chunk tEXt (penanda AI ComfyUI) sebelum IEND — untuk uji Cek Metadata
+  function withText(png, key, text) {
+    const enc = new TextEncoder();
+    const body = new Uint8Array([...enc.encode('tEXt' + key), 0, ...enc.encode(text)]);
+    let crc = -1;
+    for (const b of body) { crc ^= b; for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1)); }
+    crc = (crc ^ -1) >>> 0;
+    const chunk = new Uint8Array(body.length + 8); const dv = new DataView(chunk.buffer);
+    dv.setUint32(0, body.length - 4); chunk.set(body, 4); dv.setUint32(body.length + 4, crc);
+    const iend = png.length - 12;
+    const res = new Uint8Array(png.length + chunk.length); res.set(png.subarray(0, iend)); res.set(chunk, iend); res.set(png.subarray(iend), iend + chunk.length);
+    return res;
   }
   let videoBytes = null;
   async function webm() {
@@ -84,6 +98,9 @@ const MOCK = `(() => {
     if (/"cells"/.test(p)) return '{"prompt":"A 2x2 grid of the same red ball from four camera angles, consistent lighting","cells":["front","side","top","back"]}';
     if (/"render_prompt"/.test(p)) return '{"subject":"rumah kecil","description":"Sketsa rumah dengan pohon","render_prompt":"Photorealistic small house with a tree, following the sketch composition"}';
     if (/"shots"/.test(p)) return '{"location":"Pantai","mood":"tenang","shots":[{"name":"Pembuka","camera":"pan kiri","prompt":"Slow pan across a calm beach at dusk"},{"name":"Detail","camera":"dolly in","prompt":"Dolly in toward waves"}]}';
+    if (/metadata_tags_to_remove/.test(p)) return /comfy/.test(p)
+      ? '{"ai_detected":true,"confidence":"tinggi","visual_assessment":"Gradasi halus khas generator.","detected_models":["ComfyUI"],"metadata_tags_to_remove":[{"tag":"workflow","value":"KSampler","category":"Workflow AI","model_name":"ComfyUI","reason":"Graph node ComfyUI menandakan gambar dibuat AI."}],"summary":"Workflow ComfyUI ditemukan di metadata PNG."}'
+      : '{"ai_detected":false,"confidence":"rendah","visual_assessment":"Tidak ada ciri AI.","detected_models":[],"metadata_tags_to_remove":[],"summary":"Tidak ada tag AI."}';
     if (/equirectangular/.test(p)) return '{"prompt":"Seamless 360 equirectangular panorama of the scene"}';
     return 'ok';
   };

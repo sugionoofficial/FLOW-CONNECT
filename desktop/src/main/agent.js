@@ -4,7 +4,7 @@
 // ambil file media, mencari kolom prompt / input file / tombol Generate.
 // Tidak pernah membuat token reCAPTCHA — Generate selalu lewat tombol UI Flow sendiri.
 
-const AGENT_VERSION = 17;
+const AGENT_VERSION = 18;
 
 /* eslint-disable */
 function fcAgent(V, cfg) {
@@ -771,18 +771,63 @@ function fcAgent(V, cfg) {
       // pilihan grid Flow = ".selected" di dalam kartu (Ctrl+klik) / kotak centang kartu
       if (t.getAttribute('aria-selected') === 'true' || t.classList.contains('selected') || t.querySelector('.selected, input[type="checkbox"]:checked')) selected++;
     }
-    var agent = null, clearSel = null, back = null;
+    var agent = null, agentToggle = false, clearSel = null, back = null;
     var els = document.querySelectorAll('button, [role="button"], [role="switch"]');
     for (var j = 0; j < els.length; j++) {
       var el = els[j];
       if (!visible(el)) continue;
       var lab = labelOf(el);
-      if (!agent && /^(flow )?agent$/i.test(lab) && (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true')) agent = box(el);
+      if (/^(flow )?agent( mode)?$/i.test(lab)) {
+        agentToggle = true;
+        if (!agent && (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true')) agent = box(el);
+      }
       else if (!clearSel && /^(clear selection|deselect all|unselect all|batalkan pilihan|hapus pilihan|batal pilih)$/i.test(lab)) clearSel = box(el);
       else if (!back && sub && (/^(back|kembali|back button to go to previous page|go back|close|tutup)$/i.test(lab) || hasLig(el, 'arrow_back'))) back = box(el);
     }
     var add = toolbarAdd();
-    return { sub: sub, path: location.pathname, selected: selected, agent: agent, clearSel: clearSel, back: back, composer: !!editor(), add: !!add };
+    var ap = agentPanel();
+    return { sub: sub, path: location.pathname, selected: selected, agent: agent, agentToggle: agentToggle, agentPanel: ap, backdrop: backdrop(),
+      clearSel: clearSel, back: back, composer: !!editor(), add: !!add };
+  }
+  // Panel Flow Agent yang MENUTUPI kotak prompt (sakelar Agent & tombol "+" ikut tersembunyi):
+  //  • panel setelan agen (<flow-agent-panel>, judul "Agent settings"/"Image defaults") → tombol Back (bisa 2×)
+  //  • panel sesi agen ("Start new session" — muncul setelah "Reuse prompt" kartu buatan agen) → tombol Close
+  // → { kind:'settings'|'session', x, y, … kotak tombol penutup } | { kind, x:null } bila tombol tak terbaca | null
+  function agentPanel() {
+    var panels = document.querySelectorAll('flow-agent-panel');
+    for (var i = 0; i < panels.length; i++) {
+      if (!visible(panels[i])) continue;
+      var bs = panels[i].querySelectorAll('button, [role="button"]');
+      for (var k = 0; k < bs.length; k++) {
+        if (visible(bs[k]) && (/^(back|kembali)$/i.test(labelOf(bs[k])) || hasLig(bs[k], 'arrow_back'))) return box(bs[k], { kind: 'settings' });
+      }
+      return { kind: 'settings', x: null };
+    }
+    var all = document.querySelectorAll('button, [role="button"]'), session = false, close = null;
+    for (var j = 0; j < all.length; j++) {
+      if (!visible(all[j])) continue;
+      var lab = labelOf(all[j]);
+      if (/^start new session$/i.test(lab)) session = true;
+      else if (!close && /^(close|tutup)$/i.test(lab)) close = all[j];
+    }
+    if (!session) return null;
+    return close ? box(close, { kind: 'session' }) : { kind: 'session', x: null };
+  }
+  // latar transparan menu Flow yang tidak tertutup dengan Escape → menelan semua klik di halaman (diklik = menu tertutup)
+  function backdrop() {
+    var b = document.querySelectorAll('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');
+    for (var i = b.length - 1; i >= 0; i--) if (visible(b[i])) { var r = b[i].getBoundingClientRect(); return { x: r.left + 4, y: r.top + 4, w: 8, h: 8 }; }
+    return null;
+  }
+  // diagnosa UPLOAD_BUTTON_NOT_FOUND: label tombol yang terlihat di sekitar kotak prompt / bilah atas (maks. 14)
+  function visibleButtons() {
+    var els = document.querySelectorAll('button, [role="button"]'), out = [];
+    for (var i = 0; i < els.length && out.length < 14; i++) {
+      if (!visible(els[i]) || inOverlay(els[i])) continue;
+      var l = (labelOf(els[i]) || ligs(els[i]).join('/')).slice(0, 24);
+      if (l && out.indexOf(l) < 0) out.push(l);
+    }
+    return out;
   }
   // tombol "+" untuk menambah media: toolbar Flow (di luar kotak prompt) lebih dulu, lalu "+" di kotak prompt
   function toolbarAdd() {
@@ -795,6 +840,8 @@ function fcAgent(V, cfg) {
       if (hasLig(el, 'add') && !insideBox) score = 10;
       else if (hasLig(el, 'add_2') || hasLig(el, 'add')) score = 7;
       if (/^(add( media| ingredients?( to the prompt box)?| images?)?|upload( media)?|tambah( media| gambar| bahan)?|unggah( media)?)$/i.test(lab)) score = Math.max(score, 8);
+      // nama tombol unggah Flow sejak Okt–Nov 2026: "Add media menu" (ikonnya bisa SVG tanpa ligatur)
+      if (/^(add media menu|open add media menu|menu tambah media)$/i.test(lab)) score = Math.max(score, 11);
       if (/new project|project baru|proyek baru/i.test(lab)) score = 0;
       if (score > bestScore) { bestScore = score; best = el; }
     }
@@ -1025,7 +1072,7 @@ function fcAgent(V, cfg) {
     findGenerate: findGenerate, find: find, newProjectTarget: newProjectTarget, settingsTrigger: settingsTrigger,
     onboardingTarget: onboardingTarget, flowBlocked: flowBlocked, pageSummary: pageSummary, pageMap: pageMap, pageSig: pageSig, navTarget: navTarget, navMarks: navMarks,
     legacyModeTrigger: legacyModeTrigger, modelTrigger: modelTrigger, overlayOpen: overlayOpen, optionLabels: optionLabels,
-    pageError: pageError, pageErrors: pageErrors, toolbarAdd: toolbarAdd, uploadMenuItem: uploadMenuItem, dialogCount: dialogCount,
+    pageError: pageError, pageErrors: pageErrors, toolbarAdd: toolbarAdd, uploadMenuItem: uploadMenuItem, visibleButtons: visibleButtons, dialogCount: dialogCount,
     mentionOptions: mentionOptions, mentionChips: mentionChips, caretToEnd: caretToEnd, emptyFrameChip: emptyFrameChip,
     boundFrames: boundFrames, picker: picker, focusPickerSearch: focusPickerSearch, creditsWarning: creditsWarning,
     failedTiles: failedTiles, cookieReject: cookieReject, viewState: viewState, durationSlider: durationSlider, focusDurationSlider: focusDurationSlider

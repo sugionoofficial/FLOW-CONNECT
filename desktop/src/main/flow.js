@@ -1210,14 +1210,25 @@ class FlowSession extends EventEmitter {
    * Pastikan Flow berada di GRID project (generate biasa), bukan tampilan edit gambar/video (/project/<id>/edit/…),
    * tanpa kartu terpilih dan dengan "Flow Agent" mati. Di tampilan edit, prompt MENGEDIT gambar (mis. foto referensi
    * yang baru diunggah) dan hasilnya menumpuk sebagai versi di bawah satu kartu — itu yang tidak boleh terjadi.
-   * → state akhir | throw FLOW_EDIT_MODE bila tetap tidak bisa keluar.
+   * FLOW CONNECT SELALU memakai generate BIASA (bukan Flow Agent): satu Generate = model, rasio, jumlah & kredit yang pasti.
+   * Mode Agent menyembunyikan tombol "+" (unggah) dan panelnya bisa menutupi kotak prompt → itulah salah satu penyebab
+   * UPLOAD_BUTTON_NOT_FOUND. Maka: latar menu yang menelan klik ditutup, panel setelan/sesi agen ditutup (Back/Close),
+   * sakelar "Flow Agent" dimatikan dan DIPERIKSA benar-benar mati.
+   * → state akhir | throw FLOW_EDIT_MODE / FLOW_AGENT_ON bila tetap tidak bisa keluar.
    */
   async ensureGrid(say = () => {}) {
     let vs = null;
-    for (let a = 0; a < 3; a++) {
+    for (let a = 0; a < 6; a++) {
       vs = await this.call('viewState').catch(() => null);
       if (!vs) return null; // agen belum siap (halaman bukan Flow) — biarkan langkah berikut yang melapor
-      if (a === 0 && !vs.composer) vs = (await this.waitComposer(15000)) || vs; // halaman masih menggambar
+      if (a === 0 && !vs.composer && !vs.agentPanel) vs = (await this.waitComposer(15000)) || vs; // halaman masih menggambar
+      if (vs.backdrop) { await this._click(vs.backdrop); await sleep(500); continue; }
+      if (vs.agentPanel) {
+        say(vs.agentPanel.kind === 'session' ? 'Menutup sesi Flow Agent (generate biasa)…' : 'Menutup panel setelan Flow Agent…');
+        if (vs.agentPanel.x !== null && vs.agentPanel.x !== undefined) await this._click(vs.agentPanel); else await this._escape();
+        await sleep(900);
+        continue;
+      }
       if (vs.sub && vs.sub !== 'edit' && vs.sub === this._gridSub) vs.sub = null; // sub-halaman yang memang grid project
       if (!vs.sub && !vs.selected && !vs.agent) return vs;
       if (vs.sub) {
@@ -1237,9 +1248,10 @@ class FlowSession extends EventEmitter {
         continue;
       }
       if (vs.agent) {
-        say('Mematikan Flow Agent (generate biasa)…');
+        say('Mematikan Flow Agent (generate biasa, bukan chat agen)…');
+        await this._closeOverlays();
         await this._click(vs.agent);
-        await sleep(800);
+        await sleep(1200); // putaran berikut memeriksa sakelarnya benar-benar mati
       }
       if (vs.selected) {
         say('Membatalkan pilihan kartu di grid Flow…');
@@ -1249,12 +1261,14 @@ class FlowSession extends EventEmitter {
     }
     vs = await this.call('viewState').catch(() => vs);
     if (vs && vs.sub && vs.sub !== this._gridSub) throw fail('FLOW_EDIT_MODE', vs.path);
+    if (vs && (vs.agent || vs.agentPanel)) throw fail('FLOW_AGENT_ON', vs.agentPanel ? `panel ${vs.agentPanel.kind === 'session' ? 'sesi' : 'setelan'} Flow Agent tidak bisa ditutup` : 'sakelar Flow Agent tidak mau mati');
     return vs;
   }
 
   /** Tunggu kotak prompt & tombol "+" Flow tergambar (setelah memuat/berpindah halaman). → viewState | null */
   async waitComposer(timeoutMs = 25000) {
-    const vs = await this._waitFor(async () => { const v = await this.call('viewState'); return v && v.composer && v.add ? v : null; }, timeoutMs, 400);
+    // Flow Agent menyala / panelnya terbuka → tombol "+" memang tidak akan tampil: kembalikan segera (ensureGrid yang menutup)
+    const vs = await this._waitFor(async () => { const v = await this.call('viewState'); return v && ((v.composer && v.add) || v.agent || v.agentPanel) ? v : null; }, timeoutMs, 400);
     if (vs) await sleep(rand(500, 900));
     return vs || this.call('viewState').catch(() => null);
   }
@@ -1428,7 +1442,8 @@ class FlowSession extends EventEmitter {
     }
     if (!how) {
       const vs = await this.call('viewState').catch(() => null);
-      throw fail('UPLOAD_BUTTON_NOT_FOUND', vs ? `${vs.path}${vs.composer ? '' : ' · kotak prompt belum tampil'}${vs.agent ? ' · Flow Agent aktif' : ''}` : null);
+      const btns = await this.call('visibleButtons').catch(() => []);
+      throw fail('UPLOAD_BUTTON_NOT_FOUND', vs ? `${vs.path}${vs.composer ? '' : ' · kotak prompt belum tampil'}${vs.agent ? ' · Flow Agent aktif' : ''}${vs.agentPanel ? ' · panel Flow Agent terbuka' : ''}${btns.length ? ` · tombol: ${btns.join(', ')}` : ''}` : null);
     }
     const isUpload = (e) => e.kind !== 'request' && e.rpcids.includes(wire.UPLOAD_RPC);
     const ev = await net.wait(mark, isUpload, timeoutMs);

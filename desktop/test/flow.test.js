@@ -82,7 +82,7 @@ paintFrames();`;
   // unggah lewat "+" → Upload, pemilih "@" yang membuat .mention-chip, kirim lewat batchexecute
   const refsJs = String.raw`var files=[], assets=(window.__assets||[]).slice(), pick={open:false,i:0,opts:[]};
 // sakelar "Flow Agent" (harus mati untuk generate biasa)
-document.getElementById('agentbtn').addEventListener('click',function(e){if(!e.isTrusted)return;window.__agentOn=!window.__agentOn;this.setAttribute('aria-pressed',String(window.__agentOn));fetch('/mock/agent?on='+window.__agentOn)});
+document.getElementById('agentbtn').addEventListener('click',function(e){if(!e.isTrusted)return;window.__agentOn=!window.__agentOn;this.setAttribute('aria-pressed',String(window.__agentOn));document.getElementById('add').style.display=window.__agentOn?'none':'';fetch('/mock/agent?on='+window.__agentOn)});
 // "+" → menu → "Upload media" → dialog file → unggah (maseQ)
 document.getElementById('add').addEventListener('click',function(e){if(!e.isTrusted)return;var m=document.getElementById('addmenu');m.style.display=m.style.display==='none'?'':'none'});
 document.getElementById('upitem').addEventListener('click',function(e){
@@ -167,7 +167,10 @@ $('chgo').addEventListener('click',function(e){if(!e.isTrusted)return;if(p<N-1){
 <script>window.WIZ_global_data=${JSON.stringify(signedIn ? { SNlM0e: 'AT_TOKEN', oPEP7c: 'kreator@gmail.com', cfb2h: 'bl1', FdrFJe: 'sid' } : {})};window.__rpc=${state.rpc};window.__terms=${state.terms};window.__editAfterUpload=${!!state.editAfterUpload};window.__agentOn=${!!state.agentOn};window.__assets=${state.persistAssets ? JSON.stringify(state.assets.map((a) => ({ id: a.id, title: a.name }))) : '[]'};
 // Flow asli (Angular) menggambar tombol "+" & kotak prompt beberapa detik SETELAH halaman selesai dimuat
 if(${state.late || 0}){document.documentElement.style.visibility='hidden';setTimeout(function(){document.documentElement.style.visibility=''},${state.late || 0})}</script>
-<header><button aria-label="Setelan"><i>settings</i></button><button aria-label="Tambah media" id="add"><i>add</i></button><button aria-label="Flow Agent" id="agentbtn" aria-pressed="${!!state.agentOn}"><i>auto_awesome</i></button></header>
+<header><button aria-label="Setelan"><i>settings</i></button><button aria-label="Tambah media" id="add"${state.agentOn ? ' style="display:none"' : ''}><i>add</i></button><button aria-label="Flow Agent" id="agentbtn" aria-pressed="${!!state.agentOn}"><i>auto_awesome</i></button></header>
+${state.agentPanel ? `<flow-agent-panel id="agp" style="display:block;position:fixed;left:0;right:0;bottom:0;height:220px;background:#fff;z-index:5"><h2>Agent settings</h2><button aria-label="Back" id="agback"><i>arrow_back</i></button></flow-agent-panel>
+<script>(function(){var hide=['add','agentbtn'];hide.forEach(function(id){document.getElementById(id).style.display='none'});
+document.getElementById('agback').addEventListener('click',function(e){if(!e.isTrusted)return;document.getElementById('agp').remove();document.getElementById('agentbtn').style.display='';document.getElementById('add').style.display=window.__agentOn?'none':'';fetch('/mock/agentpanel')})})();</script>` : ''}
 <div class="cdk-overlay-pane" id="addmenu" role="menu" style="display:none;position:fixed;left:20px;top:50px;background:#fff;border:1px solid #ccc"><button role="menuitem" id="upitem"><i>upload</i>Upload media</button><button role="menuitem"><i>photo_library</i>Library</button></div>
 <flow-add-menu-popover-content id="fpop" style="display:none;position:fixed;left:20px;bottom:200px;background:#fff;border:1px solid #ccc"><input type="text" id="fq" aria-label="Search assets"><div id="flist"></div></flow-add-menu-popover-content>
 <div class="cdk-overlay-pane" id="pk" style="display:none;position:fixed;left:20px;bottom:160px;background:#fff;border:1px solid #ccc"></div>
@@ -226,6 +229,7 @@ document.getElementById('pro').addEventListener('click',function(){fetch('/mock/
         const to = state.rejectLogin > 0 ? (state.rejectLogin--, 'https://accounts.google.com/v3/signin/rejected?rrk=46&hl=en') : null;
         return res.end('<!doctype html><title>Login</title><p>Masuk…</p><script>fetch("/mock/wd?v="+navigator.webdriver);setTimeout(function(){location.href=' + (to ? JSON.stringify(to) : 'new URLSearchParams(location.search).get("continue")') + '},1200)</script>');
       }
+      if (u.pathname === '/mock/agentpanel') { state.agentPanel = false; res.writeHead(204); return res.end(); }
       if (u.pathname === '/mock/agent') { state.agentOn = u.searchParams.get('on') === 'true'; res.writeHead(204); return res.end(); }
       if (u.pathname === '/mock/wd') { state.webdriver = u.searchParams.get('v'); res.writeHead(204); return res.end();
       }
@@ -984,6 +988,25 @@ test('Generate biasa, BUKAN edit: foto unggahan yang terbuka di tampilan edit, t
   const g3 = mock.generated[mock.generated.length - 1];
   assert.strictEqual(g3.agent, false, 'generate biasa, bukan lewat Flow Agent');
   assert.strictEqual(mock.state.agentOn, false);
+
+  // 3b) Flow Agent menyala (tombol "+" tersembunyi) DAN panel setelan agen menutupi kotak prompt → panel ditutup,
+  //     agen dimatikan, foto referensi tetap terunggah (dulu: UPLOAD_BUTTON_NOT_FOUND)
+  mock.state.agentOn = true;
+  mock.state.agentPanel = true;
+  await s.navigate(`${base}/project/p-test-1?ce=1`);
+  await new Promise((r) => setTimeout(r, 600));
+  const vsA = await s.call('viewState');
+  assert.ok(vsA.agentPanel && vsA.agentPanel.kind === 'settings' && !vsA.add, 'panel agen terbaca, tombol + tersembunyi');
+  const otherPng = path.join(tmp, 'wajah2.png');
+  fs.writeFileSync(otherPng, makePng(64, 64, [90, 160, 200]));
+  const logsA = [];
+  const rA = await s.generate({ prompt: 'A portrait of @wajah2 in a garden', images: [otherPng], tags: ['wajah2'], reuseRefs: true, options: { kind: 'image', model: 'Nano Banana 2.1', ratio: '9:16', count: 1 } }, { onLog: (x) => logsA.push(x), timeoutMs: 60000 });
+  const gA = mock.generated[mock.generated.length - 1];
+  assert.strictEqual(gA.agent, false, 'generate biasa');
+  assert.strictEqual(mock.state.agentPanel, false, 'panel agen ditutup');
+  assert.strictEqual(mock.state.agentOn, false, 'Flow Agent dimatikan');
+  assert.deepStrictEqual(gA.refs, rA.refs.map((r) => r.mediaId), 'foto referensi terunggah & dipakai');
+  assert.ok(logsA.some((l) => /panel setelan Flow Agent/.test(l)), logsA.join(' | '));
 
   // 4) masuk tampilan edit tepat sebelum Generate → dibatalkan (FLOW_EDIT_MODE, diulang oleh Bulk), tidak ada generate
   const n0 = mock.generated.length;

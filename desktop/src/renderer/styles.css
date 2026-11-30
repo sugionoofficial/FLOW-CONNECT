@@ -640,6 +640,8 @@ body.has-titlebar .stage { max-height: calc(100vh - 370px); }
 .ls-dot { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; border: 1px solid var(--stroke-2); }
 .ls-steps li.now .ls-dot { border-color: var(--accent); color: var(--accent); }
 .ls-steps li.done .ls-dot { background: var(--ok); border-color: var(--ok); color: #fff; }
+.ls-stage { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 9px; border-radius: 999px; background: var(--card); border: 1px solid var(--accent-line); color: var(--accent); font-weight: 500; }
+.ls-stage .ic { width: 13px; height: 13px; }
 .ls-dot .ic { width: 14px; height: 14px; }
 
 .toast { border-radius: 10px; background: var(--glass); backdrop-filter: blur(20px) saturate(1.4); }

@@ -7,6 +7,7 @@ const { CDPConnection } = require('./cdp');
 const os = require('os');
 const crypto = require('crypto');
 const { agentExpression } = require('./agent');
+const { classifyPage, classifyLoginUrl, traceEntry } = require('./pagestate');
 const browser = require('./browser');
 const wire = require('./wire');
 const { NetWatch } = require('./netwatch');
@@ -116,6 +117,8 @@ class FlowSession extends EventEmitter {
     this.extraArgs = o.extraArgs || [];
     this.getMode = o.getMode || (() => 'normal');
     this.loginUrl = o.loginUrl || 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent(this.flowUrl.replace(/[?&]hl=[^&]*/, ''));
+    try { this.loginHost = new URL(this.loginUrl).host; } catch { this.loginHost = 'accounts.google.com'; }
+    this.entryTrace = []; // inspeksi terakhir saat masuk ke Flow (untuk laporan/diagnosis)
     this.pageReader = o.pageReader || null; // async ({text, image}) → {reply, model} — AI pembaca halaman (opsional)
     this.getShowBounds = o.getShowBounds || (() => ({ x: 80, y: 60, width: 1280, height: 820 }));
     this.mode = null;      // mode browser yang sedang berjalan
@@ -171,12 +174,12 @@ class FlowSession extends EventEmitter {
    * halaman penolakan, kartu dibuka ulang sekali di proses yang benar-benar baru; masih ditolak → LOGIN_REJECTED.
    * @returns {Promise<{ok:boolean, closed?:boolean}>}
    */
-  async loginCard({ card, timeoutMs = 10 * 60000, shouldStop } = {}) {
+  async loginCard({ card, timeoutMs = 10 * 60000, shouldStop, url } = {}) {
     let freed = await this.freeProfile();
     const end = Date.now() + timeoutMs;
     try {
       for (let attempt = 0; ; attempt++) {
-        const r = await this._loginCardOnce({ card, end, shouldStop });
+        const r = await this._loginCardOnce({ card, end, shouldStop, url });
         if (!r.rejected) return r;
         if (attempt >= 1) {
           throw fail('LOGIN_REJECTED', freed.debug ? 'browser lama akun ini sudah ditutup, tetapi Google tetap menolak' : 'Google menolak browser ini untuk akun ini');
@@ -191,19 +194,31 @@ class FlowSession extends EventEmitter {
     }
   }
 
-  async _loginCardOnce({ card, end, shouldStop }) {
+  async _loginCardOnce({ card, end, shouldStop, url }) {
     const netLog = path.join(this.profileDir, 'fc-login-netlog.json');
     try { fs.rmSync(netLog, { force: true }); } catch { /* tidak ada */ }
     this._setLogin('card');
-    const child = browser.launchBrowser({ exe: this.getBrowser().path, profileDir: this.profileDir, url: this.loginUrl, plain: true, app: true, mode: 'card', card, netLog, extraArgs: this.extraArgs });
+    // url lain (mis. halaman Flow saat Google meminta kata sandi/verifikasi lagi): selesai baru setelah pulang-pergi
+    // ke halaman akun Google lalu kembali ke Flow
+    const start = url || this.loginUrl;
+    const roundTrip = start !== this.loginUrl && this._isFlowUrl(start);
+    const child = browser.launchBrowser({ exe: this.getBrowser().path, profileDir: this.profileDir, url: start, plain: true, app: true, mode: 'card', card, netLog, extraArgs: this.extraArgs });
     this.cardChild = child;
     let spawnError = null;
     child.once('error', (e) => { spawnError = e; });
     const log = new browser.NetLogReader(netLog);
-    let flow = false, rejected = false;
+    let flow = false, rejected = false, sawAuth = false, stage = null;
+    // inspeksi PASIF kartu: hanya alamat dari log jaringan Chrome (halaman login tidak disentuh) → langkah login
+    // yang sedang tampil (pilih akun / email / kata sandi / verifikasi / kembali ke Flow)
     const scan = () => {
       for (const u of log.read()) {
-        if (this._isFlowUrl(u) && !u.startsWith(this.loginUrl)) flow = true;
+        const k = classifyLoginUrl(u, { flowHost: this.flowHost, loginHost: this.loginHost });
+        if (k && k !== 'flow' && k !== stage) { stage = k; this.emit('loginStage', k); }
+        if (k && k !== 'flow' && k !== 'google_rejected') sawAuth = true;
+        // Flow mengalihkan lagi ke halaman Google yang butuh pengguna (pilih akun / email / sandi / verifikasi) →
+        // belum selesai, kartu tetap terbuka
+        if (flow && /^google_(chooser|email|password|challenge)$/.test(k || '')) flow = false;
+        if (k === 'flow' && !u.startsWith(this.loginUrl) && !u.startsWith(start) && (!roundTrip || sawAuth)) flow = true;
         else if (browser.isLoginRejectedUrl(u)) rejected = true;
       }
     };
@@ -213,10 +228,14 @@ class FlowSession extends EventEmitter {
         if (shouldStop && shouldStop()) { await browser.closeGracefully(child, this.profileDir); return { ok: false, closed: true }; }
         scan();
         if (flow) {
-          this._setLogin('done');
           await sleep(2500); // biarkan Flow selesai memuat & menyimpan sesinya
-          await browser.closeGracefully(child, this.profileDir);
-          return { ok: true };
+          scan();
+          if (flow) {
+            this._setLogin('done');
+            await browser.closeGracefully(child, this.profileDir);
+            return { ok: true };
+          }
+          continue; // Flow mengalihkan kembali ke halaman login Google → pengguna masih di kartu
         }
         if (rejected) {
           // Google: "This browser or app may not be secure" → tutup kartu ini, coba lagi di proses baru
@@ -307,7 +326,7 @@ class FlowSession extends EventEmitter {
         const page = await this.ensurePage();
         const r = await page.send('Runtime.evaluate', { expression: 'document.readyState + "|" + location.host', returnByValue: true }, 5000);
         const [state, host] = String(r.result && r.result.value).split('|');
-        if (state === 'complete' && host === this.flowHost) return true;
+        if (state === 'complete' && (host === this.flowHost || this._isAuthUrl('https://' + host + '/'))) return true;
       } catch { /* tab sedang berpindah halaman */ }
       await sleep(250);
     }
@@ -349,6 +368,14 @@ class FlowSession extends EventEmitter {
       throw new Error('BROWSER_CLOSED');
     }
     throw fail('CDP_TIMEOUT', 'DevTools browser tidak menjawab (PC sedang sibuk)');
+  }
+
+  // tab halaman akun Google (pemilih akun, kata sandi, verifikasi, persetujuan) — Flow bisa mengalihkan tab kerja ke sana
+  _isAuthUrl(u) {
+    try {
+      const h = new URL(u).host;
+      return h !== this.flowHost && (h === this.loginHost || h === 'accounts.google.com' || h === 'gds.google.com' || h === 'myaccount.google.com');
+    } catch { return false; }
   }
 
   _isFlow(t) {
@@ -405,6 +432,12 @@ class FlowSession extends EventEmitter {
     }
     let target = (this.pageTarget && flows.find((t) => t.id === this.pageTarget.id)) ||
       flows.find((t) => /\/project\//.test(t.url)) || flows[0];
+    // Flow mengalihkan tab kerja ke halaman akun Google (login / pemilih akun) → tab itu TETAP tab kerja (dibaca &
+    // diselesaikan oleh enterFlow), jangan membuka tab baru ke Flow yang akan dialihkan lagi (berputar tanpa akhir)
+    if (!target) {
+      const auth = targets.filter((t) => t.type === 'page' && this._isAuthUrl(t.url));
+      target = (this.pageTarget && auth.find((t) => t.id === this.pageTarget.id)) || auth[0];
+    }
     let navigateTo = null;
     if (!target) {
       // tab kosong dulu → (mode tersembunyi: pasang UA bersih) → baru buka Flow
@@ -495,6 +528,79 @@ class FlowSession extends EventEmitter {
       if (!this.port) return { connected: false };
       return { connected: true, signedIn: false, error: e.message };
     }
+  }
+
+  /** Cuplikan inspeksi tab kerja (Flow atau halaman akun Google) — lihat agent.js `inspect`. */
+  async inspect() {
+    try { return await this.call('inspect', [], 8000); } catch (e) { return { error: e.message }; }
+  }
+
+  /**
+   * MASUK KE GOOGLE FLOW DENGAN INSPEKSI HALAMAN (bukan tebakan): setiap langkah tab kerja dibaca (alamat, judul,
+   * tombol, kolom isian, daftar akun, dialog) → keadaan yang dikenal (pagestate.classifyPage) → satu langkah pasti:
+   *   halaman depan Flow → klik "Create with Flow"/"Sign in" · pemilih akun Google → klik akun ini (email persis) ·
+   *   persetujuan/lanjut → klik "Continue" · tawaran keamanan akun → "Not now" · tab kosong → buka Flow ·
+   *   Flow tanpa sesi & tanpa tombol → jalur login Google resmi · beranda/project Flow (sudah masuk) → selesai.
+   * Kata sandi / verifikasi 2 langkah / akun tak ada di daftar → LOGIN_NEEDS_USER (aplikasi membuka kartu login lagi).
+   * Tidak pernah menyentuh Sign out / langganan / beli. Macet (halaman & keadaan tidak berubah) → ENTRY_STALLED,
+   * habis waktu → ENTRY_TIMEOUT; keduanya membawa keadaan terakhir + jejak inspeksi (err.trace, err.stage).
+   * @param {{email?:string, timeoutMs?:number, stallMs?:number, onStage?:(c:{state:string,label:string})=>void}} o
+   * @returns {Promise<{state:string, label:string, account:string|null, projectId:string|null, steps:number, trace:object[]}>}
+   */
+  async enterFlow({ email = null, timeoutMs = 90000, stallMs = 20000, onStage } = {}) {
+    const end = Date.now() + timeoutMs;
+    const trace = this.entryTrace = [];
+    const tries = new Map(); // keadaan+target → berapa kali langkah yang sama sudah dicoba
+    let last = null, lastSig = '', sigSince = Date.now(), steps = 0;
+    const stop = (code, c, snap) => {
+      const e = fail(code, `${c ? c.label : 'tidak terbaca'}${c && c.action.detail ? ` — ${c.action.detail}` : ''}`, { stage: c ? c.state : null, url: snap && snap.url, trace });
+      return e;
+    };
+    const again = (key, max) => { const n = (tries.get(key) || 0) + 1; tries.set(key, n); return n <= max; };
+    while (Date.now() < end) {
+      const snap = await this.inspect();
+      const sig = snap.error ? 'err' : [snap.url, snap.ready, snap.signedIn, (snap.headings || []).join('|'), (snap.buttons || []).map((b) => b.label).join('|'), (snap.inputs || []).map((i) => i.type).join('|'), (snap.accounts || []).length, snap.dialogs].join('#');
+      if (sig !== lastSig) { lastSig = sig; sigSince = Date.now(); }
+      const stableMs = Date.now() - sigSince;
+      const c = classifyPage(snap, { flowHost: this.flowHost, loginHost: this.loginHost, email, stableMs });
+      if (!last || last.state !== c.state || last.action.type !== c.action.type) {
+        trace.push(traceEntry(snap, c));
+        if (trace.length > 40) trace.shift();
+        this.emit('entry', { state: c.state, label: c.label });
+        if (onStage) { try { onStage({ state: c.state, label: c.label }); } catch { /* abaikan */ } }
+      }
+      last = c;
+      const a = c.action;
+      if (a.type === 'done') return { state: c.state, label: c.label, account: snap.account || null, projectId: snap.projectId || null, steps, trace };
+      if (a.type === 'fail') throw stop(a.code, c, snap);
+      if (a.type === 'needUser') throw stop('LOGIN_NEEDS_USER', c, snap);
+      if (a.type === 'navigate' || a.type === 'login') {
+        const to = a.type === 'login' ? this.loginUrl : this.flowUrl;
+        if (!again(a.type, a.type === 'login' ? 1 : 3)) throw stop('ENTRY_STALLED', c, snap);
+        steps++;
+        const page = await this.ensurePage();
+        await page.send('Page.navigate', { url: to }).catch(() => {});
+        await sleep(900);
+        continue;
+      }
+      if (a.type === 'click') {
+        const key = c.state + '|' + (a.target.account || a.target.label);
+        // langkah yang sama sudah dicoba 3× dan halaman tetap sama → jangan diulang tanpa akhir
+        if (!again(key, 3)) throw stop('ENTRY_STALLED', c, snap);
+        const b = await this.call('entryTarget', a.target.account ? ['account', a.target.account] : ['button', a.target.label], 8000).catch(() => null);
+        if (b && !b.disabled) {
+          steps++;
+          await this._click(b).catch(() => {});
+          // tunggu halaman benar-benar berubah setelah klik (bukan jeda tetap)
+          await this._waitFor(async () => { const x = await this.inspect(); return x.error || x.url !== snap.url || (x.buttons || []).map((y) => y.label).join('|') !== (snap.buttons || []).map((y) => y.label).join('|'); }, 6000, 300);
+        } else await sleep(400);
+        continue;
+      }
+      // wait: halaman sedang dimuat / dialihkan — macet bila tidak berubah terlalu lama
+      if (stableMs >= stallMs) throw stop('ENTRY_STALLED', c, snap);
+      await sleep(350);
+    }
+    throw stop('ENTRY_TIMEOUT', last, null);
   }
 
   async navigate(url) {

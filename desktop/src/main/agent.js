@@ -4,7 +4,7 @@
 // ambil file media, mencari kolom prompt / input file / tombol Generate.
 // Tidak pernah membuat token reCAPTCHA — Generate selalu lewat tombol UI Flow sendiri.
 
-const AGENT_VERSION = 18;
+const AGENT_VERSION = 19;
 
 /* eslint-disable */
 function fcAgent(V, cfg) {
@@ -1064,6 +1064,72 @@ function fcAgent(V, cfg) {
   }
   function scrollTopPage() { try { window.scrollTo(0, 0); } catch (e) { /* abaikan */ } return true; }
 
+  // ---------- Inspeksi halaman saat masuk ke Flow (Flow / halaman akun Google) ----------
+  // Cuplikan apa adanya: alamat, judul, judul bagian, tombol, kolom isian (jenisnya saja, tanpa isi), daftar akun
+  // (pemilih akun Google), teks dialog. Penilaian keadaan dilakukan di aplikasi (pagestate.js), bukan di sini.
+  var ENTRY_BTN_SEL = 'button, [role="button"], a[href], [role="link"], input[type="submit"], input[type="button"]';
+  function entryLabel(el) { return (el.tagName === 'INPUT' ? (el.value || el.getAttribute('aria-label') || '') : labelOf(el)).replace(/\s+/g, ' ').trim(); }
+  function entryAccounts() {
+    var out = [], seen = {};
+    var els = document.querySelectorAll('[data-identifier], [data-email]');
+    for (var i = 0; i < els.length && out.length < 10; i++) {
+      var el = els[i];
+      if (!visible(el)) continue;
+      var em = String(el.getAttribute('data-identifier') || el.getAttribute('data-email') || '').trim();
+      if (em.indexOf('@') < 1 || seen[em.toLowerCase()]) continue;
+      seen[em.toLowerCase()] = 1;
+      out.push({ email: em, i: out.length, label: (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80) });
+    }
+    return out;
+  }
+  function inspect() {
+    var wiz = window.WIZ_global_data || {};
+    var heads = [], buttons = [], inputs = [], seen = {};
+    var hs = document.querySelectorAll('h1, h2, [role="heading"]');
+    for (var i = 0; i < hs.length && heads.length < 6; i++) if (visible(hs[i])) { var ht = (hs[i].innerText || '').replace(/\s+/g, ' ').trim(); if (ht) heads.push(maskText(ht).slice(0, 120)); }
+    var bs = document.querySelectorAll(ENTRY_BTN_SEL);
+    for (var j = 0; j < bs.length && buttons.length < 40; j++) {
+      var b = bs[j];
+      if (!visible(b)) continue;
+      var lab = entryLabel(b);
+      if (!lab || seen[lab]) continue;
+      seen[lab] = 1;
+      buttons.push({ label: maskText(lab).slice(0, 60), disabled: !!(b.disabled || b.getAttribute('aria-disabled') === 'true') });
+    }
+    var ins = document.querySelectorAll('input, textarea');
+    for (var k = 0; k < ins.length && inputs.length < 10; k++) {
+      var n = ins[k], ty = (n.getAttribute('type') || (n.tagName === 'TEXTAREA' ? 'textarea' : 'text')).toLowerCase();
+      if (ty === 'hidden' || !visible(n)) continue;
+      inputs.push({ type: ty, name: String(n.name || n.id || '').slice(0, 40), auto: String(n.getAttribute('autocomplete') || '').slice(0, 40) });
+    }
+    var dl = Array.prototype.filter.call(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]'), visible);
+    var email = typeof wiz.oPEP7c === 'string' && wiz.oPEP7c.indexOf('@') > 0 ? wiz.oPEP7c : null;
+    var blk = flowBlocked();
+    return { url: location.href, host: location.host, path: location.pathname, title: maskText(document.title || '').slice(0, 120), ready: document.readyState,
+      signedIn: !!wiz.SNlM0e, account: email, projectId: projectId(), headings: heads, buttons: buttons, inputs: inputs, accounts: entryAccounts(),
+      dialogs: dl.length, dialogText: maskText(dl.map(function (d) { return d.innerText || ''; }).join(' | ')).slice(0, 600),
+      blocked: blk ? blk.text : null, text: maskText((document.body && document.body.innerText) || '').slice(0, 1200) };
+  }
+  // elemen untuk langkah yang dipilih aplikasi: akun (email persis) atau tombol (label persis) → kotak klik
+  var ENTRY_FORBIDDEN = /sign ?out|log ?out|keluar|logout|remove account|hapus akun|subscribe|upgrade|langganan|beli|buy|purchase|delete|hapus/i;
+  function entryTarget(kind, key) {
+    key = String(key || '').trim();
+    if (kind === 'account') {
+      var els = document.querySelectorAll('[data-identifier], [data-email]');
+      for (var i = 0; i < els.length; i++) {
+        var em = String(els[i].getAttribute('data-identifier') || els[i].getAttribute('data-email') || '').trim().toLowerCase();
+        if (em === key.toLowerCase() && visible(els[i])) return box(els[i], { kind: 'account' });
+      }
+      return null;
+    }
+    var bs = document.querySelectorAll(ENTRY_BTN_SEL);
+    for (var j = 0; j < bs.length; j++) {
+      if (!visible(bs[j])) continue;
+      var lab = maskText(entryLabel(bs[j])).slice(0, 60);
+      if (lab === key && !ENTRY_FORBIDDEN.test(lab)) return box(bs[j], { kind: 'button' });
+    }
+    return null;
+  }
   var api = {
     accountDetailsButton: accountDetailsButton, creditsBalance: creditsBalance, accountPanelClose: accountPanelClose,
     accountPanelText: accountPanelText, scrollTopPage: scrollTopPage,
@@ -1075,6 +1141,7 @@ function fcAgent(V, cfg) {
     pageError: pageError, pageErrors: pageErrors, toolbarAdd: toolbarAdd, uploadMenuItem: uploadMenuItem, visibleButtons: visibleButtons, dialogCount: dialogCount,
     mentionOptions: mentionOptions, mentionChips: mentionChips, caretToEnd: caretToEnd, emptyFrameChip: emptyFrameChip,
     boundFrames: boundFrames, picker: picker, focusPickerSearch: focusPickerSearch, creditsWarning: creditsWarning,
+    inspect: inspect, entryTarget: entryTarget,
     failedTiles: failedTiles, cookieReject: cookieReject, viewState: viewState, durationSlider: durationSlider, focusDurationSlider: focusDurationSlider
   };
   Object.defineProperty(window, '__fcDesktop', {

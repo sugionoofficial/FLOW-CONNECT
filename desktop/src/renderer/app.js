@@ -72,6 +72,9 @@ const ERR = {
   LOGIN_TIMEOUT: 'Kartu login ditutup karena terlalu lama. Coba lagi.',
   LOGIN_REJECTED: 'Google menolak login: "This browser or app may not be secure".',
   LOGIN_IN_PROGRESS: 'Kartu login untuk akun ini sudah terbuka.',
+  LOGIN_NEEDS_USER: 'Google masih meminta tindakan Anda (kata sandi, verifikasi, atau pilih akun). Selesaikan di kartu login, lalu coba lagi.',
+  ENTRY_STALLED: 'Masuk ke Google Flow berhenti di satu halaman yang tidak berubah.',
+  ENTRY_TIMEOUT: 'Masuk ke Google Flow terlalu lama.',
   QUEUE_RUNNING: 'Hentikan antrean otomatis terlebih dahulu.',
   NEW_PROJECT_NOT_FOUND: 'Tombol "New project" di Google Flow tidak ditemukan. Coba "Project baru" sekali lagi, atau klik "Lihat Flow" lalu buat project secara manual.',
   FLOW_UNAVAILABLE: 'Google Flow belum bisa dipakai akun Google ini (negara, usia, atau pembatasan admin akun). Coba akun lain atau buka Flow akun ini untuk melihat penjelasannya.',
@@ -134,7 +137,7 @@ const ERR = {
   TOO_MANY_SKILLS: 'Skill saya sudah penuh (maks. 200).',
   NO_SKILLS: 'Belum ada skill untuk diekspor.'
 };
-const DETAIL = new Set(['FRAMES_REQUIRED', 'FLOW_ERROR', 'GENERATE_FAILED', 'FLOW_REFUSED', 'UPLOAD_FAILED', 'UPLOAD_REJECTED', 'REFERENCE_NOT_ATTACHED', 'FRAME_NOT_ATTACHED', 'GENERATE_TIMEOUT', 'GENERATE_NOT_STARTED', 'INSUFFICIENT_CREDITS', 'FLOW_CONTENT_POLICY', 'CREDITS_NOT_FOUND', 'NEW_PROJECT_NOT_FOUND', 'FLOW_UNAVAILABLE', 'FLOW_EDIT_MODE', 'FLOW_AGENT_ON', 'UPLOAD_BUTTON_NOT_FOUND']);
+const DETAIL = new Set(['LOGIN_NEEDS_USER', 'ENTRY_STALLED', 'ENTRY_TIMEOUT', 'FRAMES_REQUIRED', 'FLOW_ERROR', 'GENERATE_FAILED', 'FLOW_REFUSED', 'UPLOAD_FAILED', 'UPLOAD_REJECTED', 'REFERENCE_NOT_ATTACHED', 'FRAME_NOT_ATTACHED', 'GENERATE_TIMEOUT', 'GENERATE_NOT_STARTED', 'INSUFFICIENT_CREDITS', 'FLOW_CONTENT_POLICY', 'CREDITS_NOT_FOUND', 'NEW_PROJECT_NOT_FOUND', 'FLOW_UNAVAILABLE', 'FLOW_EDIT_MODE', 'FLOW_AGENT_ON', 'UPLOAD_BUTTON_NOT_FOUND']);
 const msg = (e) => {
   const k = (e && e.message) || String(e);
   if (ERR[k] && DETAIL.has(k) && e.detail) return `${ERR[k]} (${e.detail})`;
@@ -1686,6 +1689,7 @@ function setStudio(patch) {
 const LOGIN_STEPS = [
   ['card', 'Kartu login Google terbuka', 'Masuk ke akun Google Anda di jendela kecil itu. Aplikasi tidak menyentuh halaman login.'],
   ['connecting', 'Membuka Google Flow di latar belakang', 'Kartu ditutup otomatis; Flow berjalan tanpa jendela.'],
+  ['entering', 'Masuk ke Google Flow', 'Setiap halaman dibaca dulu, lalu langkah yang sesuai dijalankan.'],
   ['project', 'Membuat project baru', 'Tombol "New project" ditekan untuk Anda.'],
   ['done', 'Siap di Studio', '']
 ];
@@ -1694,7 +1698,7 @@ function loginSheetHtml() {
   const idx = Math.max(0, LOGIN_STEPS.findIndex((x) => x[0] === l.state));
   return `<form method="dialog"><div class="body login-sheet">
     <div class="ls-head"><div class="ls-logo">${icon('log-in', 'lg')}</div><div><h3>Masuk ke Google</h3><div class="muted small">${esc((accById(l.id) || {}).label || '')}</div></div></div>
-    <ol class="ls-steps">${LOGIN_STEPS.map(([, t, d], i) => `<li class="${i < idx || l.state === 'done' ? 'done' : i === idx ? 'now' : ''}"><span class="ls-dot">${i < idx || l.state === 'done' ? icon('check') : i === idx ? icon('loader-circle', 'spin') : i + 1}</span><div><b>${t}</b>${d ? `<div class="muted small">${d}</div>` : ''}</div></li>`).join('')}</ol>
+    <ol class="ls-steps">${LOGIN_STEPS.map(([k, t, d], i) => `<li class="${i < idx || l.state === 'done' ? 'done' : i === idx ? 'now' : ''}"><span class="ls-dot">${i < idx || l.state === 'done' ? icon('check') : i === idx ? icon('loader-circle', 'spin') : i + 1}</span><div><b>${t}</b>${d ? `<div class="muted small">${d}</div>` : ''}${i === idx && l.label && l.state === k ? `<div class="ls-stage small" data-stage="${esc(l.stage || '')}">${icon('scan-search')} Terbaca: ${esc(l.label)}</div>` : ''}</div></li>`).join('')}</ol>
     ${l.retried && (l.state === 'retry' || l.state === 'card') ? infobar('warning', 'rotate-ccw', 'Google menolak browser lama. ', 'Semua jendela browser akun ini ditutup; kartu login dibuka ulang di jendela baru…') : ''}
     <p class="small faint">Kartu tidak muncul? Periksa taskbar, atau gunakan <a data-ls="window">login di browser biasa</a>.</p>
   </div><div class="foot"><button class="btn" value="cancel" data-ls="cancel">${l.state === 'card' ? 'Batal' : 'Tutup'}</button></div></form>`;
@@ -3011,7 +3015,9 @@ async function init() {
   fc.on('lab', (x) => labEvent(x).catch((e) => toast(msg(e), 'err')));
   fc.on('login', (l) => {
     if (!S.login || S.login.id !== l.id) return;
+    if (S.login.state !== l.state) { S.login.stage = null; S.login.label = null; }
     S.login.state = l.state;
+    if (l.stage) { S.login.stage = l.stage; S.login.label = l.label || l.stage; }
     if (l.state === 'retry') S.login.retried = true;
     renderLoginSheet();
   });

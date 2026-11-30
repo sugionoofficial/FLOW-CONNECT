@@ -73,16 +73,17 @@ function classifyPage(snap, o = {}) {
   if (isGoogleHost(h, o.loginHost)) {
     if (/\/signin\/rejected\b/.test(path)) return out('google_rejected', { type: 'fail', code: 'LOGIN_REJECTED', detail: 'Google: "This browser or app may not be secure"' });
     if (snap.ready && snap.ready !== 'complete') return out('loading', { type: 'wait' });
+    // kata sandi / verifikasi DULU: halaman itu menampilkan "chip" akun terpilih (bisa ber-data-identifier) → bukan pemilih akun
+    if (/\/challenge\/(pwd|password)\b/i.test(path) || inputs.some((i) => i.type === 'password')) return out('google_password', { type: 'needUser' });
+    if (/\/challenge\/|\/speedbump|selectchallenge|\/signin\/v2\/challenge/i.test(path) || CHALLENGE_TEXT.test(text)) return out('google_challenge', { type: 'needUser', detail: (snap.headings || [])[0] || '' });
     const accounts = (snap.accounts || []).filter((a) => a && a.email);
-    if (accounts.length || /accountchooser|\/AccountChooser|\/selectaccount/i.test(path)) {
+    if (/accountchooser|\/AccountChooser|\/selectaccount/i.test(path) || (accounts.length && !inputs.length)) {
       const want = String(o.email || '').toLowerCase();
       const hit = (want && accounts.find((a) => a.email.toLowerCase() === want)) || (accounts.length === 1 && !want ? accounts[0] : null) ||
         (accounts.length === 1 && want && accounts[0].email.toLowerCase() === want ? accounts[0] : null);
       if (hit) return out('google_chooser', { type: 'click', target: { account: hit.email, i: hit.i, label: hit.label || hit.email } });
       return out('google_chooser', { type: 'needUser', detail: want ? `akun ${want} tidak ada di daftar` : `${accounts.length} akun di daftar — pilih sendiri` });
     }
-    if (/\/challenge\/(pwd|password)\b/i.test(path) || inputs.some((i) => i.type === 'password')) return out('google_password', { type: 'needUser' });
-    if (/\/challenge\/|\/speedbump|selectchallenge|\/signin\/v2\/challenge/i.test(path) || CHALLENGE_TEXT.test(text)) return out('google_challenge', { type: 'needUser', detail: (snap.headings || [])[0] || '' });
     if (inputs.some((i) => i.type === 'email' || /identifier|email/i.test(`${i.name} ${i.auto}`))) return out('google_email', { type: 'needUser' });
     if (/\/(o\/oauth2|signin\/oauth|v3\/signin\/confirm|signin\/continue)/i.test(path)) {
       const b = pick(buttons, CONSENT_BTN);

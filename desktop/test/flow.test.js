@@ -241,7 +241,7 @@ document.getElementById('pro').addEventListener('click',function(){fetch('/mock/
       }
       if (req.method === 'GET' && u.pathname === '/v3/signin/challenge/pwd') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return res.end('<!doctype html><title>Sign in - Google Accounts</title><h1>Welcome</h1><input type="password" name="Passwd" autocomplete="current-password"><button>Next</button>');
+        return res.end('<!doctype html><title>Sign in - Google Accounts</title><h1>Welcome</h1><div role="link" tabindex="0" data-identifier="kreator@gmail.com" id="chip">kreator@gmail.com</div><script>document.getElementById(\'chip\').addEventListener(\'click\',function(){fetch(\'/mock/entry?pick=CHIP\')})</script><input type="password" name="Passwd" autocomplete="current-password"><button>Next</button>');
       }
       if (req.method === 'GET' && u.pathname === '/signin/oauth/consent') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

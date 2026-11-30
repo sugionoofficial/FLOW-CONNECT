@@ -44,6 +44,11 @@ test('Halaman akun Google yang butuh pengguna / penolakan / persetujuan / tawara
   assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/challenge/pwd', inputs: [{ type: 'password' }] }).state, 'google_password');
   assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/challenge/totp', inputs: [{ type: 'tel' }] }).state, 'google_challenge');
   assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/x', inputs: [{ type: 'password' }] }).state, 'google_password');
+  // chip akun terpilih (data-identifier) di halaman sandi / verifikasi → BUKAN pemilih akun
+  const chip = [{ email: 'kreator@gmail.com', i: 0 }];
+  assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/challenge/pwd', accounts: chip, inputs: [{ type: 'password' }] }, { email: 'kreator@gmail.com' }).state, 'google_password');
+  assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/challenge/ipp', accounts: chip, inputs: [{ type: 'tel' }] }, { email: 'kreator@gmail.com' }).state, 'google_challenge');
+  assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/x', accounts: chip, inputs: [{ type: 'text' }] }, { email: 'kreator@gmail.com' }).action.type, 'wait', 'chip + kolom isian tak dikenal → tidak diklik');
   assert.strictEqual(c({ url: 'https://accounts.google.com/v3/signin/identifier', inputs: [{ type: 'email', name: 'identifier' }] }).state, 'google_email');
   assert.strictEqual(c({ url: 'https://accounts.google.com/x', headings: ['Verify it’s you'] }).action.type, 'needUser');
   const rj = c({ url: 'https://accounts.google.com/v3/signin/rejected?rrk=46' });

@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Store, sanitizeStudio } = require('./store');
 const { FlowSession, IMAGE_EXT } = require('./flow');
+const { LABELS: ENTRY_LABELS } = require('./pagestate');
 const { AutomationQueue, safeName } = require('./automation');
 const { BulkRunner } = require('./bulk');
 const { sanitizeTags } = require('./refs');
@@ -166,6 +167,8 @@ function session(id) {
     });
     s.on('change', () => refreshStatus(id));
     s.on('login', (state) => send('login', { id, state }));
+    // inspeksi pasif kartu login (alamat dari log jaringan) → langkah login Google yang sedang tampil
+    s.on('loginStage', (k) => { if (s.loginState === 'card') send('login', { id, state: 'card', stage: k, label: ENTRY_LABELS[k] || k }); });
     sessions.set(id, s);
   }
   return s;
@@ -205,13 +208,15 @@ function markHeadlessFailed(id, reason) {
  * Sambungkan akun dengan mode yang benar; cadangan otomatis bila Flow tampak keluar akun di mode tersembunyi;
  * buat project baru bila belum ada (opsi project).
  */
-async function connectAccount(id, { project = false } = {}) {
+async function connectAccount(id, { project = false, enter = false, onStage } = {}) {
   const s = session(id);
   const want = desiredMode(id);
   if (!s.connected) await s.connect();
   else if (s.mode && s.mode !== want && !((queue.running || bulk.running) && want === 'minimized' && s.mode === 'hidden')) await s.relaunch(want);
   else await s.ensurePage();
   const a = account(id);
+  // setelah kartu login: masuk ke Flow dengan inspeksi halaman (lihat FlowSession.enterFlow), bukan tebakan
+  if (enter) await enterAccount(id, { onStage });
   // status yang galat (PC sibuk / halaman sedang dimuat) BUKAN tanda keluar akun → baca ulang dulu, jangan langsung
   // meluncurkan ulang browser ke jendela diperkecil
   let st = await s.status();
@@ -228,6 +233,29 @@ async function connectAccount(id, { project = false } = {}) {
     await createProject(id).catch((e) => send('activity', projectNote(e)));
   }
   return s;
+}
+
+/**
+ * Masuk ke Google Flow lewat inspeksi halaman. Mode tersembunyi macet (halaman tidak bergerak) atau Google meminta
+ * login lagi padahal kartu login baru saja berhasil (sesi Google tidak terbaca tanpa jendela di sebagian PC) →
+ * sekali lagi di jendela diperkecil, walau akun ini belum pernah tercatat masuk (login pertama).
+ */
+const ENTRY_FALLBACK = new Set(['ENTRY_STALLED', 'ENTRY_TIMEOUT', 'LOGIN_NEEDS_USER']);
+async function enterAccount(id, { onStage } = {}) {
+  const s = session(id);
+  const run = () => s.enterFlow({ email: account(id).email || null, onStage });
+  try {
+    const r = await run();
+    send('activity', `Masuk ke Google Flow: ${r.label}${r.steps ? ` (${r.steps} langkah dari inspeksi halaman)` : ''}.`);
+    return r;
+  } catch (e) {
+    if (s.mode !== 'hidden' || !ENTRY_FALLBACK.has(e.message)) throw e;
+    send('activity', `Masuk ke Flow macet di mode tersembunyi (${e.detail || e.message}) — mencoba jendela diperkecil…`);
+    await s.relaunch('minimized');
+    const r = await run();
+    markHeadlessFailed(id, 'Masuk ke Flow macet di mode tersembunyi: ' + (e.detail || e.message));
+    return r;
+  }
 }
 
 /**
@@ -623,8 +651,20 @@ function registerIpc() {
       const r = await s.loginCard({ card: cardBounds(), shouldStop: () => ctl.stop });
       if (!r.ok) { send('login', { id, state: 'closed' }); return { ok: false, status: await refreshStatus(id) }; }
       send('login', { id, state: 'connecting' });
-      await connectAccount(id);
-      const st = await s.status();
+      const onStage = (c) => send('login', { id, state: 'entering', stage: c.state, label: c.label });
+      // Google masih butuh pengguna (kata sandi / verifikasi / pilih akun) → kartu login dibuka lagi TEPAT di halaman
+      // itu (sekali), lalu inspeksi dilanjutkan
+      for (let round = 0; ; round++) {
+        try { await connectAccount(id, { enter: true, onStage }); break; } catch (e) {
+          if (e.message !== 'LOGIN_NEEDS_USER' || round >= 1) throw e;
+          send('activity', `Google meminta tindakan Anda: ${e.detail || ''} — kartu login dibuka lagi.`);
+          const url = e.url && /^https:\/\/accounts\.google\.com\//.test(e.url) ? e.url : undefined;
+          const r2 = await s.loginCard({ card: cardBounds(), shouldStop: () => ctl.stop, url });
+          if (!r2.ok) { send('login', { id, state: 'closed' }); return { ok: false, status: await refreshStatus(id) }; }
+          send('login', { id, state: 'connecting' });
+        }
+      }
+      const st = await s.statusSure(3).catch(() => s.status());
       if (st.signedIn) { const a = account(id); a.signedInAt = Date.now(); delete a.headlessFailedAt; store.save(); }
       let projectError = null;
       if (store.data.autoProject && !st.projectId && st.signedIn) {
@@ -635,6 +675,7 @@ function registerIpc() {
       send('login', { id, state: fin.signedIn ? 'done' : 'not-signed-in' });
       return { ok: !!fin.signedIn, status: fin, projectError };
     } catch (e) {
+      if (Array.isArray(e.trace) && e.trace.length) send('activity', 'Jejak inspeksi masuk Flow: ' + e.trace.map((t) => t.label + (t.target ? ` [${t.target}]` : '')).join(' → '));
       send('login', { id, state: 'error', error: e.message });
       throw e;
     } finally { logins.delete(id); }

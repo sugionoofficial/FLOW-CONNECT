@@ -97,9 +97,11 @@ const MOCK = `(() => {
         setTimeout(() => ev({ id, state: 'card' }), 200);
         return setTimeout(() => res({ __err: 'LOGIN_REJECTED' }), 500);
       }
+      ev({ id, state: 'card', stage: 'google_password', label: 'Google: meminta kata sandi' });
       setTimeout(() => ev({ id, state: 'connecting' }), 150);
-      setTimeout(() => ev({ id, state: 'project' }), 300);
-      setTimeout(() => { Object.assign(statuses[id], { connected: true, signedIn: true, projectId: 'p3', projectTitle: 'Untitled' }); res({ ok: true, status: statuses[id] }); }, 450);
+      setTimeout(() => ev({ id, state: 'entering', stage: 'google_chooser', label: 'Google: pilih akun' }), 170);
+      setTimeout(() => ev({ id, state: 'project' }), 420);
+      setTimeout(() => { Object.assign(statuses[id], { connected: true, signedIn: true, projectId: 'p3', projectTitle: 'Untitled' }); res({ ok: true, status: statuses[id] }); }, 560);
     }),
     'accounts:resetProfile': () => settings,
     'accounts:resetHeadless': (id) => { const a = accounts.find((x) => x.id === id); delete a.headlessFailedAt; return settings; },
@@ -348,6 +350,9 @@ test('tampilan aplikasi: semua halaman tanpa error', { skip: !CHROME && 'Chrome 
   await ev(`document.querySelector('[data-act=login][data-id=a2]').click()`);
   await sleep(200);
   assert.ok(await ev('document.querySelector("#dialog").open && !!document.querySelector(".ls-steps li.now")'), 'proses login tampil');
+  // keadaan halaman yang TERBACA tampil di langkah yang sedang berjalan (bukan ditebak)
+  assert.match(await ev('(document.querySelector(".ls-steps li.now .ls-stage")||{}).textContent||""'), /Terbaca: Google: pilih akun/);
+  assert.match(await ev('document.querySelector(".ls-steps li.now b").textContent'), /Masuk ke Google Flow/);
   if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'dark-login.png'), Buffer.from((await page.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   await sleep(1500);
   assert.ok(await ev('!document.querySelector("#dialog").open'), 'dialog login tertutup');

@@ -37,7 +37,7 @@ const BIGPNG = makePng(32, 32, [10, 200, 120]);
 function mockFlow() {
   const media = []; // {id, prompt, files, at}
   const generated = [];
-  const state = { assets: [], blockNext: 0, projects: 0, rpc: false, terms: false, unsafeNext: 0, failNext: 0, uploads: [], polls: 0, onb: [], firstRun: false, lang: null, blocked: false, homeOnly: false, changelog: null };
+  const state = { assets: [], blockNext: 0, projects: 0, rpc: false, terms: false, unsafeNext: 0, failNext: 0, uploads: [], polls: 0, onb: [], firstRun: false, lang: null, blocked: false, homeOnly: false, changelog: null, entry: { visits: 0, picks: [], accounts: ['lain@gmail.com', 'kreator@gmail.com'], needPwd: false, redirectAuth: false } };
   let port;
   // panel setelan meniru Flow terbaru: chip "Video · 8s · x2" → dialog berisi radio + daftar model
   const settingsUi = `
@@ -220,6 +220,37 @@ document.getElementById('pro').addEventListener('click',function(){fetch('/mock/
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       const keep = u.searchParams.get('ce') === '1' ? '?ce=1' : '';
+      // ---- masuk ke Flow lewat OAuth tiruan (Flow di 127.0.0.1, "accounts.google.com" di localhost) ----
+      // /?view=gate: tanpa cookie fc_flow → halaman depan Flow tanpa sesi (tombol "Sign in"); dengan cookie → beranda
+      if (req.method === 'GET' && u.pathname === '/' && u.searchParams.get('view') === 'gate') {
+        state.entry.visits++;
+        if (/(^|; )fc_flow=1/.test(req.headers.cookie || '')) { res.writeHead(302, { location: '/?view=home' + keep.replace(/^\?/, '&') }); return res.end(); }
+        const go = `http://localhost:${port}/o/oauth2/auth?redirect_uri=${encodeURIComponent(`http://127.0.0.1:${port}/auth/callback`)}`;
+        if (state.entry.redirectAuth) { res.writeHead(302, { location: go }); return res.end(); }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end(`<!doctype html><title>Google Flow</title><script>window.WIZ_global_data={cfb2h:'bl1'};</script><main><h1>Flow</h1><p>Create stunning videos</p>
+<button id="si">Sign in</button></main><script>document.getElementById('si').addEventListener('click',function(e){if(!e.isTrusted)return;location.href=${JSON.stringify(go)}})</script>`);
+      }
+      if (req.method === 'GET' && u.pathname === '/o/oauth2/auth') { res.writeHead(302, { location: '/AccountChooser?redirect_uri=' + encodeURIComponent(u.searchParams.get('redirect_uri') || '') }); return res.end(); }
+      if (req.method === 'GET' && u.pathname === '/AccountChooser') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        const ru = u.searchParams.get('redirect_uri') || '';
+        return res.end(`<!doctype html><title>Sign in - Google Accounts</title><h1>Choose an account</h1><p>to continue to Flow</p>
+<ul>${state.entry.accounts.map((em) => `<li><div role="link" tabindex="0" data-identifier="${em}" style="padding:10px"><b>${em.split('@')[0]}</b> <span>${em}</span></div></li>`).join('')}<li><div role="link" tabindex="0">Use another account</div></li></ul>
+<script>document.querySelectorAll('[data-identifier]').forEach(function(el){el.addEventListener('click',function(e){if(!e.isTrusted)return;fetch('/mock/entry?pick='+encodeURIComponent(el.getAttribute('data-identifier'))).then(function(){location.href=${JSON.stringify(state.entry.needPwd ? '/v3/signin/challenge/pwd?TL=abc' : '/signin/oauth/consent?redirect_uri=')}+${state.entry.needPwd ? "''" : JSON.stringify(encodeURIComponent(ru))}})})})</script>`);
+      }
+      if (req.method === 'GET' && u.pathname === '/v3/signin/challenge/pwd') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end('<!doctype html><title>Sign in - Google Accounts</title><h1>Welcome</h1><div role="link" tabindex="0" data-identifier="kreator@gmail.com" id="chip">kreator@gmail.com</div><script>document.getElementById(\'chip\').addEventListener(\'click\',function(){fetch(\'/mock/entry?pick=CHIP\')})</script><input type="password" name="Passwd" autocomplete="current-password"><button>Next</button>');
+      }
+      if (req.method === 'GET' && u.pathname === '/signin/oauth/consent') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        const ru = u.searchParams.get('redirect_uri') || '';
+        return res.end(`<!doctype html><title>Sign in - Google Accounts</title><h1>Sign in to Flow</h1><p>Google will share your name and email.</p><button id="cancel">Cancel</button><button id="cont">Continue</button>
+<script>document.getElementById('cancel').addEventListener('click',function(){fetch('/mock/entry?pick=CANCEL')});document.getElementById('cont').addEventListener('click',function(e){if(!e.isTrusted)return;fetch('/mock/entry?pick=CONSENT').then(function(){location.href=${JSON.stringify(ru)}})})</script>`);
+      }
+      if (u.pathname === '/mock/entry') { state.entry.picks.push(u.searchParams.get('pick')); res.writeHead(204); return res.end(); }
+      if (req.method === 'GET' && u.pathname === '/auth/callback') { res.writeHead(302, { 'set-cookie': 'fc_flow=1; Path=/', location: '/?view=gate&ce=1' }); return res.end(); }
       if (req.method === 'GET' && u.pathname === '/' && u.searchParams.get('view') === 'landing') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(landing(keep)); }
       if (req.method === 'GET' && u.pathname === '/' && (u.searchParams.get('view') === 'home' || (state.homeOnly && !u.searchParams.get('view')))) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(home(keep, u.searchParams.get('hl'))); }
       if (u.pathname === '/mock/onb') { state.onb.push(u.searchParams.get('step')); if (state.firstRun && u.searchParams.get('step') === 'tour') state.firstRun = false; if (u.searchParams.get('step') === 'changelog') state.changelog = null; res.writeHead(204); return res.end(); }
@@ -1037,4 +1068,70 @@ test('Generate biasa, BUKAN edit: foto unggahan yang terbuka di tampilan edit, t
   await s.generate({ prompt: 'Selfie @kota', images: [kota], tags: ['kota'], reuseRefs: true, options: { kind: 'image', count: 1 } }, { timeoutMs: 90000 });
   assert.strictEqual(mock.state.uploads.length, up1 + 2);
   mock.state.late = 0;
+});
+
+test('Masuk ke Flow dengan inspeksi halaman: halaman depan → pemilih akun (akun yang benar) → persetujuan → beranda → project; tab dialihkan ke halaman akun tetap tab kerja', { skip: !CHROME && 'Chrome tidak ditemukan (set CHROME_PATH)', timeout: 180000 }, async (t) => {
+  const mock = await mockFlow();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fc-entry-'));
+  const base = `http://127.0.0.1:${mock.port}`;
+  const flowUrl = `${base}/?view=gate&ce=1`;
+  const mk = (dir) => new FlowSession({
+    profileDir: path.join(tmp, dir), getBrowser: () => ({ path: CHROME }), flowUrl, getMode: () => 'hidden',
+    loginUrl: `http://localhost:${mock.port}/mock-login?continue=${encodeURIComponent(flowUrl)}`,
+    agentCfg: { mediaHosts: ['127.0.0.1'], allowHttp: true }, extraArgs: EXTRA
+  });
+  const s = mk('p1');
+  let s2 = null;
+  t.after(async () => {
+    for (const x of [s, s2]) if (x) await Promise.race([x.closeBrowser().catch(() => {}), new Promise((r) => setTimeout(r, 15000))]);
+    mock.server.closeAllConnections(); mock.server.close();
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* Windows */ }
+  });
+
+  await s.connect();
+  assert.strictEqual((await s.status()).signedIn, false, 'Flow belum punya sesi');
+  const stages = [];
+  const r = await s.enterFlow({ email: 'kreator@gmail.com', onStage: (c) => stages.push(c.state), timeoutMs: 60000 });
+  assert.strictEqual(r.state, 'flow_home');
+  assert.ok(r.steps >= 3, 'tiga langkah: Sign in, akun, Continue — ' + r.steps);
+  // urutan keadaan yang TERBACA dari halaman, bukan ditebak
+  const order = ['flow_signed_out', 'google_chooser', 'google_consent', 'flow_home'];
+  let k = 0;
+  for (const st of stages) if (st === order[k]) k++;
+  assert.strictEqual(k, order.length, 'urutan keadaan: ' + stages.join(' → '));
+  assert.deepStrictEqual(mock.state.entry.picks, ['kreator@gmail.com', 'CONSENT'], 'akun yang benar dipilih, "Cancel" tidak pernah diklik');
+  assert.ok(s.entryTrace.length >= 4 && s.entryTrace.every((x) => x.state && x.url), 'jejak inspeksi tercatat');
+  assert.ok(!JSON.stringify(s.entryTrace).includes('kreator@gmail.com') || s.entryTrace.some((x) => x.target === 'kreator@gmail.com'), 'email hanya muncul sebagai target pilihan akun');
+  const st = await s.statusSure();
+  assert.strictEqual(st.signedIn, true);
+  const np = await s.newProject();
+  assert.match(np.projectId, /^p-new-/);
+
+  // profil kedua: Flow langsung mengalihkan tab kerja ke halaman akun Google + akun meminta kata sandi
+  mock.state.entry.redirectAuth = true;
+  mock.state.entry.needPwd = true;
+  mock.state.entry.picks = [];
+  s2 = mk('p2');
+  await s2.connect();
+  const pages = async () => (await require('../src/main/browser').getJSON(s2.port, '/json/list')).filter((x) => x.type === 'page');
+  // status dibaca dari tab yang sudah dialihkan (bukan membuka tab Flow baru berulang-ulang)
+  for (let i = 0; i < 3; i++) await s2.status();
+  assert.strictEqual((await pages()).length, 1, 'tetap satu tab kerja');
+  assert.match((await s2.status()).url, /localhost/);
+  await assert.rejects(() => s2.enterFlow({ email: 'kreator@gmail.com', timeoutMs: 40000 }), (e) => {
+    assert.strictEqual(e.message, 'LOGIN_NEEDS_USER');
+    assert.strictEqual(e.stage, 'google_password');
+    assert.match(e.url, /\/v3\/signin\/challenge\/pwd/);
+    assert.ok(Array.isArray(e.trace) && e.trace.some((x) => x.state === 'google_chooser'));
+    return true;
+  });
+  assert.deepStrictEqual(mock.state.entry.picks, ['kreator@gmail.com']);
+  assert.strictEqual((await pages()).length, 1, 'tidak ada tab tambahan');
+
+  // akun tidak ada di daftar pemilih → tidak menebak akun lain
+  mock.state.entry.needPwd = false;
+  mock.state.entry.picks = [];
+  await s2.navigate(flowUrl).catch(() => {});
+  await assert.rejects(() => s2.enterFlow({ email: 'tidakada@gmail.com', timeoutMs: 30000 }), (e) => e.message === 'LOGIN_NEEDS_USER' && e.stage === 'google_chooser');
+  assert.deepStrictEqual(mock.state.entry.picks, [], 'tidak ada akun yang diklik');
 });
